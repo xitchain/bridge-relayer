@@ -1,4 +1,5 @@
-import { signerTransportError, sanitizeSignerTransportError } from "./signer-transport-error.js";
+import { signerRefusalError, signerRefusalOf, signerTransportError, sanitizeSignerTransportError } from "./signer-transport-error.js";
+import { isPermanentRefusal, refusalCodeOf } from "./refusals.js";
 import { readBoundedText, withDeadline } from "./bounded-response.js";
 import { createHash } from "node:crypto";
 import {
@@ -166,6 +167,34 @@ export function verifyApproval({ request, response, authorizedSigners, nowUnix =
   return Object.freeze({ signer: recovered, digest: expected.digest, signature });
 }
 
+// A signer's answer, by stable code only: its explicit refusal (from the
+// transport or an in-process PolicyRefusal), or "signer_unavailable".
+function refusalOf(reason) {
+  return signerRefusalOf(reason) ?? refusalCodeOf(reason) ?? "signer_unavailable";
+}
+
+// A round that did not reach the threshold. `permanent` is true only when so
+// many signers refused under a permanent rule (refusals.js) that the
+// threshold can never be reached for this request; anything else is retried.
+export class ApprovalQuorumError extends Error {
+  constructor({ valid, required, signers, refusals }) {
+    const codes = Object.freeze([...refusals].sort());
+    super(`approval quorum not reached (${valid} of ${required} valid; refusals: ${codes.map((code) => code.replaceAll("_", " ")).join(", ") || "none"})`);
+    this.name = "ApprovalQuorumError";
+    this.code = "approval_quorum_not_reached";
+    this.refusals = codes;
+    const permanent = codes.filter(isPermanentRefusal);
+    this.permanent = permanent.length > signers - required;
+    this.reason = this.permanent ? mostFrequent(permanent) : "approval_quorum_not_reached";
+  }
+}
+
+function mostFrequent(codes) {
+  const counts = new Map();
+  for (const code of codes) counts.set(code, (counts.get(code) ?? 0) + 1);
+  return [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0][0];
+}
+
 export async function collectApprovalQuorum({
   clients,
   request,
@@ -199,24 +228,21 @@ export async function collectApprovalQuorum({
   // sink the round: each response is verified on its own and only distinct
   // valid signers count toward the threshold.
   const unique = new Map();
-  const rejected = [];
+  const refusals = [];
   for (const response of responses) {
-    if (response.status !== "fulfilled") { rejected.push("signer unavailable"); continue; }
+    if (response.status !== "fulfilled") { refusals.push(refusalOf(response.reason)); continue; }
     let approval;
     try {
       approval = verifyApproval({ request: expected, response: response.value, authorizedSigners: allowed, nowUnix });
-    } catch (error) {
-      rejected.push(String(error?.message ?? "invalid approval").slice(0, 120));
+    } catch {
+      refusals.push("invalid_signer_approval");
       continue;
     }
     const key = approval.signer.toLowerCase();
-    if (unique.has(key)) { rejected.push("duplicate signer approval"); continue; }
+    if (unique.has(key)) { refusals.push("duplicate_signer_approval"); continue; }
     unique.set(key, approval);
   }
-  if (unique.size < required) {
-    const reasons = [...new Set(rejected)].join("; ");
-    throw new Error(`approval quorum not reached (${unique.size} of ${required} valid${reasons ? `; rejected: ${reasons}` : ""})`);
-  }
+  if (unique.size < required) throw new ApprovalQuorumError({ valid: unique.size, required, signers: clients.length, refusals });
   return [...unique.values()]
     .sort((left, right) => left.signer.toLowerCase().localeCompare(right.signer.toLowerCase()))
     .slice(0, required);
@@ -231,6 +257,13 @@ function approvalUrl(value, allowHttp) {
   }
   url.hash = "";
   return url;
+}
+
+function refusalHeader(response) {
+  try {
+    const value = response.headers?.get?.("x-refusal-code");
+    return typeof value === "string" && value.length <= 64 ? value : null;
+  } catch { return null; }
 }
 
 export class RemoteSignerClient {
@@ -264,7 +297,9 @@ export class RemoteSignerClient {
         redirect: "error",
         signal: controller.signal,
       }), controller.signal);
-      if (!response.ok) throw signerTransportError("HTTP");
+      // A refused request names its rule in one header from a fixed
+      // vocabulary; the body of a failure is never read.
+      if (!response.ok) throw signerRefusalError(refusalHeader(response));
       reading = true;
       const body = await readBoundedText(response, { maxBytes: this.maxResponseBytes, signal: controller.signal });
       try {

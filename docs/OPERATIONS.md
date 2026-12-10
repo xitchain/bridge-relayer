@@ -97,6 +97,11 @@ Operators must never delete a pending database merely to clear an error.
   approval or another signer's response is never sufficient evidence.
 - Treat source disagreement, a mismatched digest, a wrong signing account or an
   expired request as a hard rejection and emit no signature.
+- Every refusal has a stable code (`src/refusals.js`). The signer returns it
+  in the `x-refusal-code` response header (the body is always
+  `{"error":"request_rejected"}`) and writes one line
+  `{"event":"signer_request_refused","code":"..."}` to its journal; no
+  amount, address, digest, payload or credential is ever logged.
 - Configure every signer's `xitcoin.restUrls`: the REST API of the same
   operator as each entry of `xitcoin.rpcUrls`, in the same order (two to four
   origins). With them and `cronos.rpcUrls`, the signer verifies on the
@@ -256,8 +261,22 @@ activation.
   instead records `release_unverified` or halts on mismatching evidence,
   review it as in [Reviewing non-blocking rows](#reviewing-non-blocking-rows).
   Never re-issue by hand.
+- Approval refusals and failures are per transfer (see
+  [PROTOCOL.md](PROTOCOL.md#approval-coordinator)). Each cycle writes one line
+  with `approved`, `refused`, `deferred` and `inBackoff`, and for every
+  deferred transfer its source reference, code, attempt count, next retry
+  time and the signers' refusal codes. A transfer the signers' policy can never
+  approve becomes `failed` and is reported once on stderr as
+  `{"alert":"transfer_refused","severity":"critical","sourceChain":...,"sourceRef":...,"code":...}`:
+  follow the refund procedure below. Set the coordinator's
+  `policy.maximumAmount` equal to every signer's `policy.maximumAmount`; a
+  deposit above it is refused (and refunded), not held. A transfer that stays
+  deferred for many attempts (`attempts` in the cycle line) needs the same
+  review as an unavailable signer.
 - A critical watcher, approval or submission worker failure halts the runtime;
-  operators must investigate instead of skipping the failed stage.
+  operators must investigate instead of skipping the failed stage. The
+  coordinator then writes `{"event":"coordinator_stopped","stage":...,"reason":...}`
+  with a stable reason code (never a message, URL or payload).
 - `/livez` reports process liveness. `/readyz` becomes successful only after
   every worker has completed recently and successfully. Health output contains
   no payload, signature, endpoint, credential or raw error message.

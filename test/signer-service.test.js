@@ -3,7 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { SigningKey, computeAddress } from "ethers";
 
-import { buildApprovalRequest } from "../src/approvals.js";
+import { approvalSourceKey, buildApprovalRequest } from "../src/approvals.js";
 import { DIRECTION_INBOUND, DIRECTION_OUTBOUND } from "../src/protocol.js";
 import { SignerApprovalJournal } from "../src/signer-journal.js";
 import { IsolatedSignerService, authorizeSignerRequest, createSignerHttpHandler, createSignerPolicy } from "../src/signer-service.js";
@@ -83,4 +83,46 @@ test("signer policy refuses release recipients the vault rejects: zero, dead and
   }
   assert.equal(authorizeSignerRequest({ request: outbound(), policy: policy(), nowUnix: 1_900_000_000 }).payload.recipient,
     "0x2222222222222222222222222222222222222222");
+});
+
+test("every refusal has a stable code: in the response header and in one structured log line, never a payload", async () => {
+  const lines = [];
+  const journal = new SignerApprovalJournal();
+  const service = new IsolatedSignerService({ identity: "signer-one", signerAddress: ADDRESS, policy: policy(),
+    verifySource: async (request) => ({ canonical: true, finalized: true, digest: request.digest }),
+    signDigest: async (digest) => KEY.sign(digest).serialized, journal });
+  const handler = createSignerHttpHandler({ service, authorize: async (request) => request.headers.authorization === "test-only",
+    maximumRequestBytes: 4096, log: (entry) => lines.push(entry) });
+  const call = async (body, headers = { authorization: "test-only" }) => {
+    const encoded = typeof body === "string" ? body : JSON.stringify(body);
+    const request = Readable.from([encoded]);
+    Object.assign(request, { method: "POST", url: "/v1/approve", headers: { ...headers, "content-length": String(Buffer.byteLength(encoded)) } });
+    const response = responseCapture();
+    await handler(request, response);
+    return [response.status, response.headers["x-refusal-code"]];
+  };
+  const now = Math.floor(Date.now() / 1000);
+  const fresh = (overrides) => outbound({ deadline: now + 300, ...overrides });
+  assert.deepEqual(await call(fresh({ recipient: VAULT })), [400, "recipient_not_allowed"]);
+  assert.deepEqual(await call(fresh({ amount: "3000000000000000000" })), [400, "amount_out_of_policy"]);
+  assert.deepEqual(await call(fresh({ routeId: "other-route" })), [400, "route_not_authorized"]);
+  assert.deepEqual(await call(fresh({ deadline: now - 1 })), [400, "request_expired"]);
+  assert.deepEqual(await call(fresh({}), {}), [401, "unauthorized"]);
+  assert.deepEqual(await call("{"), [400, "invalid_json"]);
+  assert.deepEqual(await call({ direction: "sideways", payload: {} }), [400, "invalid_request"]);
+  assert.deepEqual((await call(fresh({})))[0], 200);
+  // A conflicting request for the signed source event, and a closed one.
+  assert.deepEqual(await call(fresh({ recipient: "0x3333333333333333333333333333333333333333" })), [400, "conflicting_source_event"]);
+  journal.closeSourceEvent(approvalSourceKey(fresh({ sourceBurnId: `0x${"cc".repeat(32)}` })), "refund T-1");
+  assert.deepEqual(await call(fresh({ sourceBurnId: `0x${"cc".repeat(32)}` })), [400, "source_event_closed"]);
+  assert.deepEqual(lines.map((line) => line.code), ["recipient_not_allowed", "amount_out_of_policy", "route_not_authorized",
+    "request_expired", "unauthorized", "invalid_json", "invalid_request", "conflicting_source_event", "source_event_closed"]);
+  assert.ok(lines.every((line) => line.event === "signer_request_refused" && Object.keys(line).length === 2));
+});
+
+test("the coordinator's refusals and the signers' come from one policy function", () => {
+  for (const [request, code] of [[outbound({ recipient: VAULT }), "recipient_not_allowed"], [outbound({ amount: "0" }), "amount_out_of_policy"],
+    [outbound({ chainId: 338 }), "chain_not_authorized"], [inbound({ sourceChainId: "338" }), "chain_not_authorized"]]) {
+    assert.throws(() => authorizeSignerRequest({ request, policy: policy(), nowUnix: 1_900_000_000 }), (error) => error.code === code);
+  }
 });

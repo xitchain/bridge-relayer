@@ -231,9 +231,28 @@ event themselves. Each response is verified on its own: a mismatched digest,
 unauthorized or duplicate signer, wrong chain/vault domain or malformed
 response is discarded and never counted, and an unavailable signer is skipped.
 The round succeeds only with two distinct valid approvals; otherwise it fails
-with the list of rejection reasons and nothing is recorded. An expired request
-or a conflicting previously persisted request stops processing. Approval
-collection does not submit a transaction to either destination chain.
+with the list of refusal codes and no approval is recorded. Approval collection
+does not submit a transaction to either destination chain.
+
+Before asking, the coordinator applies the signers' own policy function
+(`authorizeSignerRequest`, with the same pinned route, chains, vault and
+`maximumAmount`): zero amount, amount above the ceiling, a release to the zero,
+`0x…dEaD` or vault address, or a wrong route, chain or vault is never sent to a
+signer. Each transfer is handled on its own, so one refused or failing
+transfer never stops the transfers behind it:
+
+- permanent (`refusals.js`): the coordinator's policy check refuses it, or so
+  many signers refuse it under a permanent rule (`amount_out_of_policy`,
+  `recipient_not_allowed`, `route_not_authorized`, `chain_not_authorized`,
+  `vault_not_authorized`, `source_event_closed`, `conflicting_source_event`)
+  that two valid approvals are impossible. The transfer becomes `failed` with
+  `{"refused": "<code>"}` and a critical `transfer_refused` alert; its refund
+  is manual ([OPERATIONS.md](OPERATIONS.md#deposits-that-cannot-mint-and-refunds)).
+  A single signer refusing can never fail a transfer;
+- anything else (an unavailable signer, a source not yet visible, an unproven
+  re-issue, an expired request): the transfer stays `finalized` with
+  `{"deferred": "<code>"}` and is retried after a backoff of 15 seconds,
+  doubling up to 5 minutes. Transfers in backoff are skipped, never block.
 
 ## Destination submission
 

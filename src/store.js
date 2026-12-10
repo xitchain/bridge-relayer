@@ -115,6 +115,15 @@ export class RelayStore {
     // with leaked signatures before the deadline): never re-issued, the
     // destination submitter completes it from the release evidence instead.
     if (!columns.has("processed_elsewhere")) this.database.exec("ALTER TABLE transfers ADD COLUMN processed_elsewhere TEXT");
+    // Coordinator backoff for a finalized transfer whose approval round failed
+    // for a reason that may clear by itself: the number of failed rounds and
+    // the earliest time of the next one. Other transfers are never held back.
+    if (!columns.has("approval_attempts")) this.database.exec("ALTER TABLE transfers ADD COLUMN approval_attempts INTEGER");
+    if (!columns.has("approval_retry_at")) this.database.exec("ALTER TABLE transfers ADD COLUMN approval_retry_at INTEGER");
+    // The reviewed refund of a failed transfer (OPERATIONS.md): the source-chain
+    // or destination transaction that returned the funds. Until it is set, the
+    // reconciler counts a failed transfer as owed (refund pending).
+    if (!columns.has("refund_ref")) this.database.exec("ALTER TABLE transfers ADD COLUMN refund_ref TEXT");
     // Every approval request that was replaced by a re-issue, with its
     // approvals and the destination transaction bound to it. Append-only.
     this.database.exec(`
@@ -213,6 +222,61 @@ export class RelayStore {
     return this.database.prepare(
       "SELECT * FROM transfers WHERE state NOT IN ('completed', 'failed', 'reorged') ORDER BY updated_at",
     ).all();
+  }
+
+  // Finalized transfers whose next approval round is due, oldest first. A
+  // transfer in backoff never holds back another one.
+  approvalCandidates({ nowUnix, limit = 100 }) {
+    if (!Number.isSafeInteger(nowUnix) || nowUnix < 0) throw new Error("invalid current time");
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1_000) throw new Error("invalid approval candidate limit");
+    return this.database.prepare(`
+      SELECT * FROM transfers WHERE state = 'finalized' AND (approval_retry_at IS NULL OR approval_retry_at <= ?)
+      ORDER BY COALESCE(approval_retry_at, 0), updated_at, source_chain, source_ref LIMIT ?
+    `).all(nowUnix, limit);
+  }
+
+  // Finalized transfers waiting for their backoff to end.
+  approvalBackoffCount({ nowUnix }) {
+    if (!Number.isSafeInteger(nowUnix) || nowUnix < 0) throw new Error("invalid current time");
+    return this.database.prepare(`
+      SELECT COUNT(*) AS count FROM transfers WHERE state = 'finalized' AND approval_retry_at > ?
+    `).get(nowUnix).count;
+  }
+
+  // Records a failed approval round that may clear by itself: the reason code,
+  // one more attempt, and the earliest time of the next round. Finalized only.
+  deferApproval(sourceChain, sourceRef, { code, retryAt }) {
+    if (typeof code !== "string" || !/^[a-z][a-z0-9_]{0,63}$/.test(code)) throw new Error("invalid deferral code");
+    if (!Number.isSafeInteger(retryAt) || retryAt < 0) throw new Error("invalid retry time");
+    const result = this.database.prepare(`
+      UPDATE transfers SET approval_attempts = COALESCE(approval_attempts, 0) + 1, approval_retry_at = ?, error = ?, updated_at = ?
+      WHERE source_chain = ? AND source_ref = ? AND state = 'finalized'
+    `).run(retryAt, JSON.stringify({ deferred: code }), Math.floor(Date.now() / 1000), sourceChain, sourceRef.toLowerCase());
+    if (result.changes !== 1) throw new Error("only a finalized transfer may be deferred");
+    return this.get(sourceChain, sourceRef);
+  }
+
+  // A finalized transfer that can never be approved under the signers'
+  // policy: terminal `failed` with the refusal code. Its refund is manual
+  // (OPERATIONS.md); no approval is ever requested for it again.
+  refuseTransfer(sourceChain, sourceRef, { code }) {
+    if (typeof code !== "string" || !/^[a-z][a-z0-9_]{0,63}$/.test(code)) throw new Error("invalid refusal code");
+    const current = this.get(sourceChain, sourceRef);
+    if (!current || current.state !== "finalized") throw new Error("only a finalized transfer may be refused");
+    return this.transition(sourceChain, sourceRef, "failed", { error: JSON.stringify({ refused: code }) });
+  }
+
+  // Records the reviewed refund of a failed transfer: the transaction that
+  // returned the funds (32-byte hash). Set once; idempotent for the same value.
+  recordRefund(sourceChain, sourceRef, refundRef) {
+    const reference = String(refundRef ?? "").toLowerCase();
+    if (!/^0x[0-9a-f]{64}$/.test(reference)) throw new Error("refund reference must be a 32-byte transaction hash");
+    const result = this.database.prepare(`
+      UPDATE transfers SET refund_ref = ?, updated_at = ?
+      WHERE source_chain = ? AND source_ref = ? AND state = 'failed' AND (refund_ref IS NULL OR refund_ref = ?)
+    `).run(reference, Math.floor(Date.now() / 1000), sourceChain, sourceRef.toLowerCase(), reference);
+    if (result.changes !== 1) throw new Error("only a failed transfer without another refund may record a refund");
+    return this.get(sourceChain, sourceRef);
   }
 
   persistApprovalRequest(sourceChain, sourceRef, request) {

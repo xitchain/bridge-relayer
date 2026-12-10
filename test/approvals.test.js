@@ -3,7 +3,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { SigningKey, computeAddress } from "ethers";
 
-import { RemoteSignerClient, buildApprovalRequest, collectApprovalQuorum, verifyApproval } from "../src/approvals.js";
+import { ApprovalQuorumError, RemoteSignerClient, buildApprovalRequest, collectApprovalQuorum, verifyApproval } from "../src/approvals.js";
+import { PolicyRefusal } from "../src/refusals.js";
 import { DIRECTION_INBOUND, DIRECTION_OUTBOUND } from "../src/protocol.js";
 
 function signer() {
@@ -117,4 +118,41 @@ test("inbound approvals bind the destination Xitcoin chain ID", () => {
   assert.notEqual(mainnet.digest, testnet.digest);
   assert.throws(() => buildApprovalRequest({ direction: DIRECTION_INBOUND, payload: { ...mainnet.payload, destinationChainId: undefined } }), /chain ID/);
   assert.throws(() => buildApprovalRequest({ direction: DIRECTION_INBOUND, payload: { ...mainnet.payload, sourceChainId: "cronos" } }), /source chain ID/);
+});
+
+test("a signer's refusal code crosses the transport from a fixed vocabulary, never from the body", async () => {
+  const respond = (status, headers) => new RemoteSignerClient({ url: "http://127.0.0.1:9000/approve", identity: "local-test", allowHttp: true,
+    authorizationHeader: async () => `Bearer ${"a".repeat(32)}`,
+    fetchImpl: async () => new Response('{"error":"recipient_not_allowed"}', { status, headers }) });
+  await assert.rejects(respond(400, { "x-refusal-code": "recipient_not_allowed" }).approve(outbound()),
+    (error) => error.code === "SIGNER_REFUSED" && error.refusal === "recipient_not_allowed" && !/0x/.test(error.message));
+  for (const headers of [{}, { "x-refusal-code": "not-a-code" }, { "x-refusal-code": "x".repeat(65) }]) {
+    await assert.rejects(respond(400, headers).approve(outbound()),
+      (error) => error.code === "SIGNER_HTTP" && !Object.hasOwn(error, "refusal"));
+  }
+});
+
+test("a quorum failure is permanent only when permanent refusals leave no possible quorum", async () => {
+  const signers = [signer(), signer(), signer()];
+  const authorizedSigners = signers.map((item) => item.address);
+  const refusing = (codes) => codes.map((code, index) => ({ identity: `signer-${index + 1}`, async approve(value) {
+    if (code === "ok") return signers[index].approve(value);
+    if (code === "down") throw new Error("offline");
+    throw new PolicyRefusal(code);
+  } }));
+  const outcome = async (codes) => {
+    try { await collectApprovalQuorum({ clients: refusing(codes), request: outbound(), authorizedSigners, nowUnix: 1_900_000_000 }); }
+    catch (error) { assert.ok(error instanceof ApprovalQuorumError); return [error.permanent, error.reason, error.refusals]; }
+    return "approved";
+  };
+  assert.deepEqual(await outcome(["recipient_not_allowed", "recipient_not_allowed", "ok"]),
+    [true, "recipient_not_allowed", ["recipient_not_allowed", "recipient_not_allowed"]]);
+  assert.deepEqual(await outcome(["source_event_closed", "amount_out_of_policy", "down"]),
+    [true, "amount_out_of_policy", ["amount_out_of_policy", "signer_unavailable", "source_event_closed"]]);
+  // One misconfigured signer can never fail a transfer on its own.
+  assert.deepEqual(await outcome(["amount_out_of_policy", "down", "down"]),
+    [false, "approval_quorum_not_reached", ["amount_out_of_policy", "signer_unavailable", "signer_unavailable"]]);
+  assert.deepEqual(await outcome(["amount_out_of_policy", "source_unverified", "ok"]),
+    [false, "approval_quorum_not_reached", ["amount_out_of_policy", "source_unverified"]]);
+  assert.equal(await outcome(["amount_out_of_policy", "ok", "ok"]), "approved");
 });

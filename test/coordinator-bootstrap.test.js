@@ -5,7 +5,7 @@ import { buildApprovalOnlyCoordinator, validateCoordinatorConfig, verifyCoordina
 import { XITCOIN_TESTNET_ROUTE_ID } from "../src/protocol.js";
 
 const addresses = ["0x1111111111111111111111111111111111111111", "0x2222222222222222222222222222222222222222", "0x3333333333333333333333333333333333333333"];
-function manifest(overrides = {}) { return { version: 1, mode: "approval_only", releaseCommit: "a".repeat(40), statePath: "/var/lib/xitcoin-bridge/coordinator/relay.sqlite", cycleIntervalMs: 5000, approvalWindowSeconds: 300, maximumApprovals: 10, startHeights: { cronos: 1, xitcoin: 1 }, policy: { routeId: XITCOIN_TESTNET_ROUTE_ID, cronosRouteId: TESTNET_ROUTE_ID, cronosChainId: 338, cronosVault: "0x4444444444444444444444444444444444444444", signerSetVersion: 1 }, authorizedSigners: addresses, signers: [1,2,3].map((index) => ({ identity: `signer-${index}`, url: `http://127.0.0.1:${43100 + index}/v1/approve` })), cronos: { rpcUrls: ["https://one.example", "https://two.example"], confirmations: 64, maxBatch: 100 }, xitcoin: { rpcUrls: ["http://127.0.0.1:41657", "https://rpc.example"], restUrls: ["http://127.0.0.1:41317", "https://rest.example"], chainId: "xitcoin-testnet-v2-1", safetyLag: 1, maxBatch: 100, allowLoopbackHttp: true }, ...overrides }; }
+function manifest(overrides = {}) { return { version: 1, mode: "approval_only", releaseCommit: "a".repeat(40), statePath: "/var/lib/xitcoin-bridge/coordinator/relay.sqlite", cycleIntervalMs: 5000, approvalWindowSeconds: 300, maximumApprovals: 10, startHeights: { cronos: 1, xitcoin: 1 }, policy: { routeId: XITCOIN_TESTNET_ROUTE_ID, cronosRouteId: TESTNET_ROUTE_ID, cronosChainId: 338, cronosVault: "0x4444444444444444444444444444444444444444", signerSetVersion: 1, maximumAmount: "1000000000000000000000" }, authorizedSigners: addresses, signers: [1,2,3].map((index) => ({ identity: `signer-${index}`, url: `http://127.0.0.1:${43100 + index}/v1/approve` })), cronos: { rpcUrls: ["https://one.example", "https://two.example"], confirmations: 64, maxBatch: 100 }, xitcoin: { rpcUrls: ["http://127.0.0.1:41657", "https://rpc.example"], restUrls: ["http://127.0.0.1:41317", "https://rest.example"], chainId: "xitcoin-testnet-v2-1", safetyLag: 1, maxBatch: 100, allowLoopbackHttp: true }, ...overrides }; }
 
 test("accepts only a pinned approval-only coordinator manifest", () => {
   const config = validateCoordinatorConfig(manifest());
@@ -14,6 +14,13 @@ test("accepts only a pinned approval-only coordinator manifest", () => {
   assert.throws(() => validateCoordinatorConfig(manifest({ mode: "submit" })), /approval-only/);
   assert.throws(() => validateCoordinatorConfig(manifest({ maximumApprovals: 101 })), /maximum approvals/);
   assert.throws(() => validateCoordinatorConfig(manifest({ policy: { ...manifest().policy, cronosRouteId: `0x${"11".repeat(32)}` } })), /route/);
+  // The signers' amount ceiling is required: the coordinator applies their policy first.
+  assert.equal(config.policy.maximumAmount, "1000000000000000000000");
+  const { maximumAmount, ...withoutCeiling } = manifest().policy;
+  assert.throws(() => validateCoordinatorConfig(manifest({ policy: withoutCeiling })), /maximum amount is required/);
+  for (const bad of ["0", "01", "1e18", "-1"]) {
+    assert.throws(() => validateCoordinatorConfig(manifest({ policy: { ...manifest().policy, maximumAmount: bad } })), /maximum amount is invalid/);
+  }
   // The destination reads an approval re-issue needs: one REST API per RPC origin.
   const { restUrls, ...withoutRest } = manifest().xitcoin;
   assert.deepEqual(config.xitcoin.restUrls, restUrls);
@@ -35,13 +42,13 @@ test("composes watchers, authenticated signers and an approval-only cycle", asyn
     makeSignerClients: async (options) => { calls.push(["signers", options.credentialsDirectory]); return ["signer-1", "signer-2", "signer-3"]; },
     makeCronosWatcher: (options) => ({ type: "cronos", options }), makeXitcoinWatcher: (options) => ({ type: "xitcoin", options }),
     makeStore: (path) => { calls.push(["store", path]); return store; },
-    runCycle: async (options) => { calls.push(["cycle", options.clients.length, options.verifyRetired]); return { mode: "approval_only", approved: 0, submissions: 0 }; },
+    runCycle: async (options) => { calls.push(["cycle", options.clients.length, options.verifyRetired, options.maximumAmount]); return { mode: "approval_only", approved: 0, submissions: 0 }; },
     makeRetirementVerifier: (options) => { calls.push(["retirement", options]); return "verify-retired"; },
   });
   const report = await runtime.runOnce();
   assert.deepEqual(report, { mode: "approval_only", approved: 0, submissions: 0 });
   assert.ok(calls.some((item) => item[0] === "signers" && item[1] === "/run/credentials/coordinator"));
-  assert.ok(calls.some((item) => item[0] === "cycle" && item[1] === 3 && item[2] === "verify-retired"));
+  assert.ok(calls.some((item) => item[0] === "cycle" && item[1] === 3 && item[2] === "verify-retired" && item[3] === "1000000000000000000000"));
   const retirement = calls.find((item) => item[0] === "retirement")[1];
   assert.deepEqual(retirement.xitcoinOrigins, [{ rpcUrl: "http://127.0.0.1:41657", restUrl: "http://127.0.0.1:41317" },
     { rpcUrl: "https://rpc.example", restUrl: "https://rest.example" }]);
@@ -55,4 +62,22 @@ test("composes watchers, authenticated signers and an approval-only cycle", asyn
   assert.equal(await real.runOnce(), "function");
   runtime.close();
   assert.equal(calls.at(-1), "close");
+});
+
+test("the coordinator logs refused transfers as critical alerts and stops with a stable reason only", async () => {
+  const { logCycleReport, stopReason } = await import("../src/coordinator-cli.js");
+  const { FinalityViolation } = await import("../src/watchers.js");
+  const out = [], err = [];
+  logCycleReport({ mode: "approval_only", approved: 1, inBackoff: 1,
+    refused: [{ sourceChain: "xitcoin", sourceRef: `0x${"44".repeat(32)}`, code: "recipient_not_allowed" }],
+    deferred: [{ sourceChain: "cronos", sourceRef: "99".repeat(32), code: "approval_quorum_not_reached", attempts: 2, retryAt: 45,
+      refusals: ["signer_unavailable", "source_unverified"] }] },
+  { stdout: { write: (line) => out.push(JSON.parse(line)) }, stderr: { write: (line) => err.push(JSON.parse(line)) } });
+  assert.deepEqual(err, [{ alert: "transfer_refused", severity: "critical", sourceChain: "xitcoin", sourceRef: `0x${"44".repeat(32)}`, code: "recipient_not_allowed" }]);
+  assert.deepEqual([out[0].approved, out[0].refused, out[0].deferred, out[0].deferrals[0].refusals], [1, 1, 1, ["signer_unavailable", "source_unverified"]]);
+  assert.equal(stopReason(new FinalityViolation("Cronos block 7 unavailable")), "finality_violation");
+  assert.equal(stopReason(Object.assign(new Error("x"), { code: "rpc_disagreement" })), "rpc_disagreement");
+  assert.equal(stopReason(new Error("https://secret.example/key=1 returned <html>")), "unexpected_error");
+  assert.equal(stopReason(Object.assign(new Error("x"), { code: "Has Spaces https://x" })), "unexpected_error");
+  assert.equal(stopReason(null), "unexpected_error");
 });

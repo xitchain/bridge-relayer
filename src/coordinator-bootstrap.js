@@ -55,13 +55,17 @@ export function validateCoordinatorConfig(input) {
   if (config.version !== 1 || config.mode !== "approval_only") throw new Error("coordinator mode is not approval-only");
   const releaseCommit = text(config.releaseCommit, "release commit");
   if (!RELEASE.test(releaseCommit)) throw new Error("release commit is invalid");
-  const policy = keys(object(config.policy, "policy"), ["routeId", "cronosRouteId", "cronosChainId", "cronosVault", "signerSetVersion"], "policy");
+  const policy = keys(object(config.policy, "policy"), ["routeId", "cronosRouteId", "cronosChainId", "cronosVault", "signerSetVersion", "maximumAmount"], "policy");
   const routeId = validateRouteId(policy.routeId);
   if (routeId !== XITCOIN_TESTNET_ROUTE_ID) throw new Error("testnet route is not canonical");
   const cronosRouteId = normalizeBytes32(policy.cronosRouteId);
   if (cronosRouteId !== TESTNET_ROUTE_ID.toLowerCase()) throw new Error("Cronos route is not canonical");
   const cronosChainId = integer(policy.cronosChainId, "Cronos chain ID");
   if (cronosChainId !== 338) throw new Error("Cronos chain ID is not testnet");
+  // The signers' amount ceiling (their policy.maximumAmount): the coordinator
+  // applies the signers' policy before it asks them (coordinator.js).
+  const maximumAmount = text(policy.maximumAmount, "maximum amount");
+  if (!/^[1-9][0-9]{0,77}$/.test(maximumAmount)) throw new Error("maximum amount is invalid");
   const xitcoin = keys(object(config.xitcoin, "Xitcoin config"), ["rpcUrls", "restUrls", "chainId", "safetyLag", "maxBatch", "allowLoopbackHttp"], "Xitcoin config");
   if (xitcoin.chainId !== "xitcoin-testnet-v2-1") throw new Error("Xitcoin chain ID is not testnet");
   const signers = Array.isArray(config.signers) ? config.signers.map((signer) => ({ identity: text(signer?.identity, "signer identity"), url: text(signer?.url, "signer URL") })) : [];
@@ -83,7 +87,7 @@ export function validateCoordinatorConfig(input) {
     approvalWindowSeconds: integer(config.approvalWindowSeconds, "approval window", 1, 900),
     maximumApprovals: integer(config.maximumApprovals, "maximum approvals", 1, 100),
     startHeights: { cronos: integer(startHeights.cronos, "Cronos start height", 0), xitcoin: integer(startHeights.xitcoin, "Xitcoin start height", 0) },
-    policy: { routeId, cronosRouteId, cronosChainId, cronosVault: getAddress(policy.cronosVault), signerSetVersion: integer(policy.signerSetVersion, "signer set version") },
+    policy: { routeId, cronosRouteId, cronosChainId, cronosVault: getAddress(policy.cronosVault), signerSetVersion: integer(policy.signerSetVersion, "signer set version"), maximumAmount },
     authorizedSigners: Object.freeze(authorizedSigners), signers: Object.freeze(signers),
     cronos: { rpcUrls: urls(cronos.rpcUrls, "Cronos RPCs"), confirmations: integer(cronos.confirmations, "Cronos confirmations"), maxBatch: integer(cronos.maxBatch, "Cronos max batch", 1, 500) },
     xitcoin: { rpcUrls: xitcoinRpcUrls, restUrls: xitcoinRestUrls, chainId: xitcoin.chainId, safetyLag: integer(xitcoin.safetyLag, "Xitcoin safety lag", 0), maxBatch: integer(xitcoin.maxBatch, "Xitcoin max batch", 1, 100), allowLoopbackHttp: xitcoin.allowLoopbackHttp === true },
@@ -138,5 +142,5 @@ export async function buildApprovalOnlyCoordinator(config, { credentialsDirector
     xitcoinOrigins: manifest.xitcoin.rpcUrls.map((rpcUrl, index) => ({ rpcUrl, restUrl: manifest.xitcoin.restUrls[index] })),
     allowLoopbackHttp: manifest.xitcoin.allowLoopbackHttp });
   const store = makeStore(manifest.statePath);
-  return Object.freeze({ manifest, async runOnce() { return runCycle({ store, cronosWatcher, xitcoinWatcher, clients: signerClients, verifyRetired, authorizedSigners: manifest.authorizedSigners, routeId: manifest.policy.routeId, cronosRouteId: manifest.policy.cronosRouteId, cronosChainId: manifest.policy.cronosChainId, cronosVault: manifest.policy.cronosVault, xitcoinChainId: manifest.xitcoin.chainId, signerSetVersion: manifest.policy.signerSetVersion, approvalWindowSeconds: manifest.approvalWindowSeconds, startHeights: manifest.startHeights, maxBatch: Math.min(manifest.cronos.maxBatch, manifest.xitcoin.maxBatch), maximumApprovals: manifest.maximumApprovals }); }, close() { store.close(); } });
+  return Object.freeze({ manifest, async runOnce() { return runCycle({ store, cronosWatcher, xitcoinWatcher, clients: signerClients, verifyRetired, authorizedSigners: manifest.authorizedSigners, routeId: manifest.policy.routeId, cronosRouteId: manifest.policy.cronosRouteId, cronosChainId: manifest.policy.cronosChainId, cronosVault: manifest.policy.cronosVault, xitcoinChainId: manifest.xitcoin.chainId, maximumAmount: manifest.policy.maximumAmount, signerSetVersion: manifest.policy.signerSetVersion, approvalWindowSeconds: manifest.approvalWindowSeconds, startHeights: manifest.startHeights, maxBatch: Math.min(manifest.cronos.maxBatch, manifest.xitcoin.maxBatch), maximumApprovals: manifest.maximumApprovals }); }, close() { store.close(); } });
 }
