@@ -72,6 +72,12 @@ test("the reconciler's relay group can read the coordinator's store, never write
     assert.match(coordinator, new RegExp(`^${line}$`, "m"), line);
   }
   assert.doesNotMatch(coordinator, /^UMask=00[0-2][0-6]$/m);
+  // Existing 0600 store files are healed at every start, without root.
+  const heal = coordinator.match(/^ExecStartPre=(.*)$/m)?.[1];
+  assert.ok(heal, "ExecStartPre");
+  assert.doesNotMatch(heal, /^[+!]/);
+  for (const part of ["cd /var/lib/xitcoin-bridge/coordinator", "relay.sqlite relay.sqlite-wal relay.sqlite-shm", '[ ! -L "$$f" ]',
+    'chgrp xitcoin-bridge-relay "$$f"', 'chmod 0640 "$$f"']) assert.ok(heal.includes(part), part);
   const reconciler = await readFile(new URL("../ops/systemd/xitcoin-bridge-reconciler.service", import.meta.url), "utf8");
   assert.match(reconciler, /^SupplementaryGroups=xitcoin-bridge-relay$/m);
 });
