@@ -5,6 +5,7 @@ import { XITCOIN_TESTNET_ROUTE_ID } from "./protocol.js";
 import { inFlightFromStore } from "./reconciler.js";
 import { RelayStore } from "./store.js";
 import { XitcoinRpcQuorum } from "./xitcoin-rpc.js";
+import { nodeFetch } from "./node-fetch.js";
 
 // Read-only chain readers behind ReconciliationSource (src/reconciler.js).
 // They hold no key, build no transaction and send nothing. Every value is read
@@ -132,7 +133,7 @@ export function createChainReconciliationSource({ cronos, xitcoin, store }) {
 // origins (at least two per chain; Xitcoin origins pair one operator's
 // CometBFT RPC with its REST API).
 export function connectReconciliationSource({ cronosRpcUrls, xitcoinOrigins, vault, vaultCodeHash, confirmations, routeId,
-  store, allowLoopbackHttp = false, fetchImpl = globalThis.fetch }) {
+  store, allowLoopbackHttp = false, fetchImpl = nodeFetch }) {
   return createChainReconciliationSource({
     cronos: createCronosVaultReader({ rpc: new CronosRpcQuorum({ urls: cronosRpcUrls, allowLoopbackHttp, fetchImpl }),
       vault, vaultCodeHash, confirmations }),

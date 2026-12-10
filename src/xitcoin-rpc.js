@@ -4,6 +4,7 @@ import { getAddress } from "ethers";
 import { TransportError, boundedRequest, endpoint, parseBoundedJson, TRANSPORT_LIMITS } from "./bounded-transport.js";
 import { ETH_SECP256K1_PUBKEY, FEE_DENOM, XITCOIN_MAINNET_CHAIN_ID, XITCOIN_TESTNET_CHAIN_ID, decodeSimulateGasUsed,
   encodeSimulateRequest } from "./xitcoin-transaction.js";
+import { nodeFetch } from "./node-fetch.js";
 
 // Independent Xitcoin origins. Each origin is one node operator's CometBFT RPC
 // (JSON-RPC over POST) and Cosmos SDK REST API. Every read is bounded by the
@@ -341,7 +342,7 @@ function origins(values, allowLoopbackHttp) {
 export class XitcoinRpcQuorum {
   #origins;
 
-  constructor({ origins: values, allowLoopbackHttp = false, timeoutMs = 10_000, maxBytes = 4 * 1024 * 1024, fetchImpl = globalThis.fetch }) {
+  constructor({ origins: values, allowLoopbackHttp = false, timeoutMs = 10_000, maxBytes = 4 * 1024 * 1024, fetchImpl = nodeFetch }) {
     if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > TRANSPORT_LIMITS.maxTimeoutMs || typeof fetchImpl !== "function") {
       throw new TransportError("invalid_limits");
     }

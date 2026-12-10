@@ -1,0 +1,84 @@
+#!/usr/bin/env node
+import { readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { setTimeout as delay } from "node:timers/promises";
+import { Reconciler, RECONCILER_MODES } from "./reconciler.js";
+import { connectReconciliationSource } from "./reconciler-sources.js";
+import { RelayStore } from "./store.js";
+
+const HEX32 = /^0x[0-9a-fA-F]{64}$/;
+const ADDRESS = /^0x[0-9a-fA-F]{40}$/;
+
+function integer(value, label, minimum, maximum) {
+  if (!Number.isSafeInteger(value) || value < minimum || value > maximum) throw new Error(`${label} is invalid`);
+  return value;
+}
+
+export function loadReconcilerConfig(path) {
+  const config = JSON.parse(readFileSync(path, "utf8"));
+  const allowed = ["version", "mode", "storePath", "statusPath", "intervalSeconds", "reconcilerMode", "deficitRounds", "tolerance", "cronos", "xitcoin"];
+  for (const key of Object.keys(config)) if (!allowed.includes(key)) throw new Error(`unknown reconciler config field: ${key}`);
+  if (config.version !== 1 || !["testnet", "mainnet"].includes(config.mode)) throw new Error("reconciler config version or mode is invalid");
+  if (!RECONCILER_MODES.includes(config.reconcilerMode)) throw new Error("reconciler mode is invalid");
+  if (config.reconcilerMode === "request_pause") throw new Error("request_pause needs a guardian hook, which this service does not provide");
+  const { cronos, xitcoin } = config;
+  if (!cronos || !Array.isArray(cronos.rpcUrls) || cronos.rpcUrls.length < 2) throw new Error("two Cronos origins are required");
+  if (!ADDRESS.test(cronos.vault) || !HEX32.test(cronos.vaultCodeHash)) throw new Error("Cronos vault or code hash is invalid");
+  if (!xitcoin || !Array.isArray(xitcoin.origins) || xitcoin.origins.length < 2) throw new Error("two Xitcoin origins are required");
+  if (!HEX32.test(xitcoin.routeId)) throw new Error("Xitcoin route is invalid");
+  return Object.freeze({
+    storePath: String(config.storePath),
+    statusPath: String(config.statusPath),
+    intervalSeconds: integer(config.intervalSeconds, "interval", 30, 3_600),
+    reconcilerMode: config.reconcilerMode,
+    deficitRounds: integer(config.deficitRounds, "deficit rounds", 1, 100),
+    tolerance: BigInt(config.tolerance ?? "0"),
+    source: {
+      cronosRpcUrls: cronos.rpcUrls, vault: cronos.vault, vaultCodeHash: cronos.vaultCodeHash.toLowerCase(),
+      confirmations: integer(cronos.confirmations, "Cronos confirmations", 2, 10_000),
+      xitcoinOrigins: xitcoin.origins, routeId: xitcoin.routeId.toLowerCase(),
+      allowLoopbackHttp: xitcoin.allowLoopbackHttp === true,
+    },
+  });
+}
+
+const json = (value) => JSON.stringify(value, (_, v) => (typeof v === "bigint" ? v.toString() : v));
+
+function writeStatus(path, status) {
+  const temporary = `${path}.tmp`;
+  writeFileSync(temporary, `${json(status)}\n`, { mode: 0o640 });
+  renameSync(temporary, path);
+}
+
+async function main() {
+  const [configPath] = process.argv.slice(2);
+  if (!configPath || process.argv.length !== 3) throw new Error("usage: reconciler-cli /absolute/path/to/reconciler.json");
+  const config = loadReconcilerConfig(configPath);
+  const store = new RelayStore(config.storePath);
+  const alerts = [];
+  const reconciler = new Reconciler({
+    source: connectReconciliationSource({ ...config.source, store }),
+    alert: async (event) => { alerts.push(event); process.stdout.write(`${json({ alert: event })}\n`); },
+    mode: config.reconcilerMode, tolerance: config.tolerance, confirmations: config.deficitRounds,
+  });
+  let stopping = false;
+  process.once("SIGTERM", () => { stopping = true; });
+  process.once("SIGINT", () => { stopping = true; });
+  process.stdout.write(`${json({ ready: true, mode: config.reconcilerMode })}\n`);
+  try {
+    while (!stopping) {
+      alerts.length = 0;
+      const report = await reconciler.runOnce();
+      const status = { checkedAt: report.checkedAt, status: report.status ?? report.kind, report, alerts: [...alerts] };
+      writeStatus(config.statusPath, status);
+      if (report.status) process.stdout.write(`${json({ status: report.status, vaultLocked: report.vaultLocked, chainOutstanding: report.chainOutstanding, cronosHeight: report.cronosHeight, xitcoinHeight: report.xitcoinHeight })}\n`);
+      for (let waited = 0; waited < config.intervalSeconds && !stopping; waited += 1) await delay(1_000);
+    }
+  } finally {
+    store.close?.();
+  }
+}
+
+if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch((error) => { process.stderr.write(`reconciler stopped: ${error?.message ?? "error"}\n`); process.exitCode = 1; });
+}

@@ -18,6 +18,7 @@ import {
   validateEvmChainId,
   validateRouteId,
 } from "./protocol.js";
+import { nodeFetch } from "./node-fetch.js";
 
 export const APPROVAL_PROTOCOL_VERSION = 1;
 // An expired approval request is re-issued (new deadline, same source event)
@@ -234,7 +235,7 @@ function approvalUrl(value, allowHttp) {
 
 export class RemoteSignerClient {
   constructor({ url, identity, timeoutMs = 10_000, maxResponseBytes = 16_384, allowHttp = false,
-    authorizationHeader, fetchImpl = globalThis.fetch }) {
+    authorizationHeader, fetchImpl = nodeFetch }) {
     this.url = approvalUrl(url, allowHttp);
     this.identity = String(identity ?? this.url.origin).trim();
     if (!this.identity) throw new Error("signer identity is required");

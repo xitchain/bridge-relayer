@@ -1,5 +1,6 @@
 import { BoundedJsonRpcClient, independentEndpoints } from "./bounded-transport.js";
 import { RpcInvalid, normalizeBlock, normalizeLog, normalizeReceipt, safeQuantity } from "./cronos-rpc.js";
+import { nodeFetch } from "./node-fetch.js";
 
 // Read-only Cronos providers for CronosFinalizedWatcher over the bounded
 // JSON-RPC transport: one per independent origin, exposing only the four reads
@@ -11,7 +12,7 @@ const hex = (number) => {
 };
 
 export function boundedCronosProviders({ urls, allowLoopbackHttp = false, timeoutMs = 10_000, maxBytes = 2 * 1024 * 1024,
-  fetchImpl = globalThis.fetch }) {
+  fetchImpl = nodeFetch }) {
   return Object.freeze(independentEndpoints(urls, { allowLoopbackHttp }).map((url) => {
     const client = new BoundedJsonRpcClient({ url: url.href, allowLoopbackHttp, timeoutMs, maxBytes, fetchImpl });
     return Object.freeze({

@@ -1,5 +1,6 @@
 import { types } from "node:util";
 import { BoundedJsonRpcClient, TransportError, independentEndpoints } from "./bounded-transport.js";
+import { nodeFetch } from "./node-fetch.js";
 
 // Independent Cronos JSON-RPC origins. `agree` requires identical normalized
 // answers from every origin; `each` returns every answer for callers that must
@@ -102,7 +103,7 @@ const hex = (number) => `0x${BigInt(number).toString(16)}`;
 export class CronosRpcQuorum {
   #clients;
 
-  constructor({ urls, allowLoopbackHttp = false, timeoutMs = 10_000, maxBytes = 2 * 1024 * 1024, fetchImpl = globalThis.fetch }) {
+  constructor({ urls, allowLoopbackHttp = false, timeoutMs = 10_000, maxBytes = 2 * 1024 * 1024, fetchImpl = nodeFetch }) {
     this.#clients = Object.freeze(independentEndpoints(urls, { allowLoopbackHttp })
       .map((url) => new BoundedJsonRpcClient({ url: url.href, allowLoopbackHttp, timeoutMs, maxBytes, fetchImpl })));
   }
