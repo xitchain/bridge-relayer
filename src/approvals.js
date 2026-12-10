@@ -281,6 +281,20 @@ export class RemoteSignerClient {
   }
 
   async approve(request) {
+    return this.#call(this.url, { method: "POST", body: JSON.stringify(request) });
+  }
+
+  // The signer's public policy values (GET <approve URL>/../policy, same
+  // transport authentication): { maximumAmount, maximumDeadlineSeconds }.
+  async policy() {
+    const value = await this.#call(new URL("policy", this.url), { method: "GET" });
+    if (!value || typeof value !== "object" || Object.keys(value).sort().join(",") !== "maximumAmount,maximumDeadlineSeconds"
+        || typeof value.maximumAmount !== "string" || !/^[1-9][0-9]{0,77}$/.test(value.maximumAmount)
+        || !Number.isSafeInteger(value.maximumDeadlineSeconds) || value.maximumDeadlineSeconds < 1) throw signerTransportError("JSON");
+    return Object.freeze({ maximumAmount: value.maximumAmount, maximumDeadlineSeconds: value.maximumDeadlineSeconds });
+  }
+
+  async #call(url, { method, body }) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.timeoutMs);
     let response;
@@ -290,10 +304,11 @@ export class RemoteSignerClient {
       if (!authorization.startsWith("Bearer ") || authorization.length < 39 || /[\r\n]/.test(authorization)) {
         throw signerTransportError("AUTHENTICATION");
       }
-      response = await withDeadline(() => this.fetch(this.url, {
-        method: "POST",
-        headers: { accept: "application/json", authorization, "content-type": "application/json" },
-        body: JSON.stringify(request),
+      response = await withDeadline(() => this.fetch(url, {
+        method,
+        headers: body === undefined ? { accept: "application/json", authorization }
+          : { accept: "application/json", authorization, "content-type": "application/json" },
+        ...(body === undefined ? {} : { body }),
         redirect: "error",
         signal: controller.signal,
       }), controller.signal);
@@ -301,9 +316,9 @@ export class RemoteSignerClient {
       // vocabulary; the body of a failure is never read.
       if (!response.ok) throw signerRefusalError(refusalHeader(response));
       reading = true;
-      const body = await readBoundedText(response, { maxBytes: this.maxResponseBytes, signal: controller.signal });
+      const text = await readBoundedText(response, { maxBytes: this.maxResponseBytes, signal: controller.signal });
       try {
-        return JSON.parse(body);
+        return JSON.parse(text);
       } catch {
         throw signerTransportError("JSON");
       }

@@ -123,6 +123,27 @@ export async function loadCoordinatorConfig(path, { open = openDefault, expected
   }
 }
 
+export class SignerPolicyMismatch extends Error {
+  constructor(code) { super(code); this.name = "SignerPolicyMismatch"; this.code = code; }
+}
+
+// Before starting, every signer that answers must apply the coordinator's own
+// amount ceiling and accept its approval window, and at least two must answer
+// (the approval threshold). A signer that does not answer is checked when it
+// next restarts the coordinator; one that answers differently stops it.
+export async function verifySignerPolicies({ clients, maximumAmount, approvalWindowSeconds, threshold = 2 }) {
+  const answers = await Promise.allSettled(clients.map((client) => client.policy()));
+  let matching = 0;
+  for (const answer of answers) {
+    if (answer.status !== "fulfilled") continue;
+    if (answer.value.maximumAmount !== maximumAmount) throw new SignerPolicyMismatch("signer_maximum_amount_mismatch");
+    if (answer.value.maximumDeadlineSeconds < approvalWindowSeconds) throw new SignerPolicyMismatch("signer_deadline_window_too_short");
+    matching += 1;
+  }
+  if (matching < threshold) throw new SignerPolicyMismatch("signer_policy_unavailable");
+  return matching;
+}
+
 export async function buildApprovalOnlyCoordinator(config, { credentialsDirectory,
   connectCronos = connectBoundedCronosProviders, connectXitcoin = connectXitcoinClients,
   makeCronosWatcher = (options) => new CronosFinalizedWatcher(options), makeXitcoinWatcher = (options) => new XitcoinFinalizedWatcher(options),
@@ -139,6 +160,7 @@ export async function buildApprovalOnlyCoordinator(config, { credentialsDirector
     connectXitcoin({ urls: manifest.xitcoin.rpcUrls, chainId: manifest.xitcoin.chainId, allowHttp: manifest.xitcoin.allowLoopbackHttp, decodeBlock: decodeXitcoinOutboundBlock, decodeTransaction: decodeXitcoinOutboundTransaction }),
     makeSignerClients({ signers: manifest.signers, credentialsDirectory: credentialRoot }),
   ]);
+  await verifySignerPolicies({ clients: signerClients, maximumAmount: manifest.policy.maximumAmount, approvalWindowSeconds: manifest.approvalWindowSeconds });
   const cronosWatcher = makeCronosWatcher({ providers, vault: manifest.policy.cronosVault, routeId: manifest.policy.cronosRouteId, confirmations: manifest.cronos.confirmations, maxBatch: manifest.cronos.maxBatch });
   const xitcoinWatcher = makeXitcoinWatcher({ clients: xitcoinClients, chainId: manifest.xitcoin.chainId, routeId: manifest.policy.routeId, safetyLag: manifest.xitcoin.safetyLag, maxBatch: manifest.xitcoin.maxBatch });
   const verifyRetired = makeRetirementVerifier({ cronosRpcUrls: manifest.cronos.rpcUrls, cronosVault: manifest.policy.cronosVault,

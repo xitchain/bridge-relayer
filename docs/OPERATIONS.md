@@ -357,7 +357,16 @@ activation.
   `{"alert":"transfer_refused","severity":"critical","sourceChain":...,"sourceRef":...,"code":...}`:
   follow the refund procedure below. Set the coordinator's
   `policy.maximumAmount` equal to every signer's `policy.maximumAmount`; a
-  deposit above it is refused (and refunded), not held. A transfer that stays
+  deposit above it is refused (and refunded), not held. The coordinator
+  checks this at startup: it asks each signer `GET /v1/policy` (same bearer
+  token as `/v1/approve`, public values only:
+  `{"maximumAmount":"…","maximumDeadlineSeconds":…}`) and refuses to start
+  with `signer_maximum_amount_mismatch` if any answering signer has another
+  ceiling, `signer_deadline_window_too_short` if one's deadline window is
+  shorter than `approvalWindowSeconds`, or `signer_policy_unavailable` if
+  fewer than two answer. A signer down at startup is checked at the next
+  coordinator restart: restart the coordinator after changing any signer's
+  policy. A transfer that stays
   deferred for many attempts (`attempts` in the cycle line) needs the same
   review as an unavailable signer. A re-issue that fails unexpectedly is
   reported as a critical `reissue_failed` alert with its source reference and

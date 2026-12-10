@@ -49,7 +49,7 @@ test("composes watchers, authenticated signers and an approval-only cycle", asyn
   const store = { close() { calls.push("close"); } };
   const runtime = await buildApprovalOnlyCoordinator(manifest(), { credentialsDirectory: "/run/credentials/coordinator",
     connectCronos: async () => ["provider-1", "provider-2"], connectXitcoin: async () => ["client-1", "client-2"],
-    makeSignerClients: async (options) => { calls.push(["signers", options.credentialsDirectory]); return ["signer-1", "signer-2", "signer-3"]; },
+    makeSignerClients: async (options) => { calls.push(["signers", options.credentialsDirectory]); return [1, 2, 3].map(() => ({ async policy() { return { maximumAmount: "1000000000000000000000", maximumDeadlineSeconds: 900 }; } })); },
     makeCronosWatcher: (options) => ({ type: "cronos", options }), makeXitcoinWatcher: (options) => ({ type: "xitcoin", options }),
     makeStore: (path) => { calls.push(["store", path]); return store; },
     runCycle: async (options) => { calls.push(["cycle", options.clients.length, options.verifyRetired, options.maximumAmount]); return { mode: "approval_only", approved: 0, submissions: 0 }; },
@@ -66,7 +66,8 @@ test("composes watchers, authenticated signers and an approval-only cycle", asyn
     [["https://one.example", "https://two.example"], "0x4444444444444444444444444444444444444444", 64, true]);
   // The default verifier is built on the bounded quorum transports.
   const real = await buildApprovalOnlyCoordinator(manifest(), { credentialsDirectory: "/run/credentials/coordinator",
-    connectCronos: async () => [], connectXitcoin: async () => [], makeSignerClients: async () => [],
+    connectCronos: async () => [], connectXitcoin: async () => [],
+    makeSignerClients: async () => [1, 2].map(() => ({ async policy() { return { maximumAmount: "1000000000000000000000", maximumDeadlineSeconds: 300 }; } })),
     makeCronosWatcher: () => ({}), makeXitcoinWatcher: () => ({}), makeStore: () => ({ close() {} }),
     runCycle: async (options) => typeof options.verifyRetired });
   assert.equal(await real.runOnce(), "function");
@@ -90,4 +91,43 @@ test("the coordinator logs refused transfers as critical alerts and stops with a
   assert.equal(stopReason(new Error("https://secret.example/key=1 returned <html>")), "unexpected_error");
   assert.equal(stopReason(Object.assign(new Error("x"), { code: "Has Spaces https://x" })), "unexpected_error");
   assert.equal(stopReason(null), "unexpected_error");
+});
+
+// Review regression: the coordinator's ceiling was configured apart from the
+// signers' one; a difference refused or approved the wrong amounts silently.
+test("the coordinator refuses to start unless the signers apply its amount ceiling", async () => {
+  const { createServer } = await import("node:http");
+  const { verifySignerPolicies } = await import("../src/coordinator-bootstrap.js");
+  const { RemoteSignerClient } = await import("../src/approvals.js");
+  const { createSignerHttpHandler, createSignerPolicy } = await import("../src/signer-service.js");
+  const token = `Bearer ${"t".repeat(40)}`;
+  const servers = [];
+  const clientFor = async (maximumAmount, maximumDeadlineSeconds = 900) => {
+    const policy = createSignerPolicy({ routeIds: [XITCOIN_TESTNET_ROUTE_ID], cronosChainIds: [338], xitcoinChainIds: ["xitcoin-testnet-v2-1"],
+      cronosVaults: ["0x4444444444444444444444444444444444444444"], maximumAmount, maximumDeadlineSeconds });
+    const handler = createSignerHttpHandler({ service: { policy, async approve() { throw new Error("unused"); } },
+      authorize: async (request) => request.headers.authorization === token, log: () => {} });
+    const server = createServer(handler);
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    servers.push(server);
+    return new RemoteSignerClient({ url: `http://127.0.0.1:${server.address().port}/v1/approve`, allowHttp: true, authorizationHeader: async () => token });
+  };
+  try {
+    const ceiling = "1000";
+    const same = [await clientFor(ceiling), await clientFor(ceiling), await clientFor(ceiling)];
+    assert.deepEqual(await same[0].policy(), { maximumAmount: "1000", maximumDeadlineSeconds: 900 });
+    assert.equal(await verifySignerPolicies({ clients: same, maximumAmount: ceiling, approvalWindowSeconds: 300 }), 3);
+    await assert.rejects(verifySignerPolicies({ clients: [...same.slice(0, 2), await clientFor("999")], maximumAmount: ceiling, approvalWindowSeconds: 300 }),
+      (error) => error.code === "signer_maximum_amount_mismatch");
+    await assert.rejects(verifySignerPolicies({ clients: [...same.slice(0, 2), await clientFor(ceiling, 60)], maximumAmount: ceiling, approvalWindowSeconds: 300 }),
+      (error) => error.code === "signer_deadline_window_too_short");
+    // One signer down: two matching answers are enough; one alone is not.
+    const down = { async policy() { throw new Error("down"); } };
+    assert.equal(await verifySignerPolicies({ clients: [same[0], same[1], down], maximumAmount: ceiling, approvalWindowSeconds: 300 }), 2);
+    await assert.rejects(verifySignerPolicies({ clients: [same[0], down, down], maximumAmount: ceiling, approvalWindowSeconds: 300 }),
+      (error) => error.code === "signer_policy_unavailable");
+    // Without the transport token the policy is refused like an approval.
+    const anonymous = new RemoteSignerClient({ url: same[0].url.href, allowHttp: true, authorizationHeader: async () => `Bearer ${"x".repeat(40)}` });
+    await assert.rejects(anonymous.policy());
+  } finally { for (const server of servers) server.close(); }
 });

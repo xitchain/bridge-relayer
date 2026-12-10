@@ -190,15 +190,24 @@ function defaultLog(entry) {
   process.stderr.write(`${JSON.stringify(entry)}\n`);
 }
 
-export function createSignerHttpHandler({ service, authorize, path = "/v1/approve", maximumRequestBytes = 16_384, log = defaultLog }) {
+export function createSignerHttpHandler({ service, authorize, path = "/v1/approve", policyPath = "/v1/policy", maximumRequestBytes = 16_384, log = defaultLog }) {
   if (!service || typeof service.approve !== "function") throw new Error("signer service is required");
   if (typeof authorize !== "function") throw new Error("transport authorization is required");
   if (typeof log !== "function") throw new Error("signer log is required");
   const limit = positiveInteger(maximumRequestBytes, "maximum request size");
   return async function signerHttpHandler(request, response) {
     try {
-      if (request.method !== "POST" || request.url !== path) { response.writeHead(404).end(); return; }
+      const policyRequest = request.method === "GET" && request.url === policyPath && service.policy;
+      if (!policyRequest && (request.method !== "POST" || request.url !== path)) { response.writeHead(404).end(); return; }
       if (await authorize(request) !== true) throw new PolicyRefusal("unauthorized", "transport authorization failed");
+      if (policyRequest) {
+        // Public values only, so the coordinator can check that it applies
+        // the same ceiling before it starts.
+        const encoded = JSON.stringify({ maximumAmount: service.policy.amountLimit.toString(), maximumDeadlineSeconds: service.policy.deadlineWindow });
+        response.writeHead(200, { "content-type": "application/json", "content-length": Buffer.byteLength(encoded) });
+        response.end(encoded);
+        return;
+      }
       const declared = Number(request.headers["content-length"] ?? 0);
       if (!Number.isSafeInteger(declared) || declared < 0 || declared > limit) throw new PolicyRefusal("request_too_large", "request exceeds size limit");
       const chunks = [];
