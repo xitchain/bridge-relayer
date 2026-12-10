@@ -185,18 +185,35 @@ the chain limits), but a deposit that is already locked follows this procedure:
    attestation was never used (the re-issue retirement check). The row then
    becomes `failed` with the refund in one write. `--signer-journals-closed`
    is the operator's statement that step 1 was done on every signer: without
-   it no new approval could be refused. One refund transaction can be
-   recorded for one transfer only.
+   it no new approval could be refused.
 
-   Until a refund is recorded the reconciler counts a refused deposit as owed
+   A Cronos refund is recorded only after every Cronos origin returns the
+   same receipt for `--refund-tx`: successful, at least `cronos.confirmations`
+   blocks deep, in the canonical block, with exactly one vault
+   `Released(refundBurnId(depositId), depositor, amount)` log paying exactly
+   the deposit amount (codes `refund_reverted`, `refund_not_final`,
+   `refund_not_canonical`, `refund_log_missing`, `refund_amount_mismatch`,
+   `refund_receipt_disagreement`, `refund_unavailable`). The record keeps the
+   log index: one transaction may refund several deposits (one log each), and
+   one log never settles two transfers, so the amounts recorded against a
+   transaction never exceed what it paid. Refunds recorded before this check
+   are kept as unverified records; several of them on one transaction are
+   reported when the store opens as a critical `refund_shared_unverified`
+   line on stderr (recording the refund again with the check attaches its
+   log).
+
+   Until a refund is recorded the reconciler counts a failed transfer as owed
    (`refundPending`), so a refund executed but not recorded shows as a
-   deficit. Failed rows from before refusal codes are neither counted nor
-   ignored silently: the reconciler raises a `reconciliation_failed_unreviewed`
-   warning every round (count and amount) until each is handled. List them
-   with `npm run coordinator:store -- list-failed --config …` (status
-   `refunded`, `owed` or `unreviewed`); record the refund of one already
-   refunded, or mark one still owed with `review-failed --config …
-   --source-chain … --source-ref …` (then counted as `refundPending`).
+   deficit. This includes failed rows from before refusal codes (fail-safe:
+   possibly a false deficit, never a hidden one); the reconciler also raises
+   a `reconciliation_failed_unreviewed` warning every round (count and
+   amount) until each is reviewed. List them with
+   `npm run coordinator:store -- list-failed --config …` (status `refunded`,
+   `owed` or `unreviewed`); record the refund of one already refunded, or
+   confirm one still owed with `review-failed --config … --source-chain …
+   --source-ref …`. Upgrade step: run `list-failed` and handle every
+   `unreviewed` row before enabling `request_pause` on the reconciler,
+   otherwise an already refunded old row can request a pause.
 
 Outbound burns to the zero or `0x…dEaD` address are rejected by the chain
 before burning, because the vault refuses to release to them.
@@ -217,13 +234,15 @@ refund is not recorded yet (`refundPending`), and deposits in Cronos blocks
 above the coordinator's checkpoint up to the height read
 (`unscannedDeposits`, read from the vault's `Deposited` logs in ranges of
 50 blocks, halved down to one block when an answer exceeds 16 logs; a deposit
-whose depositId is already a store row, in any state, is never counted again;
+whose depositId is already a store row in any state but `reorged` is never
+counted again, a reorged deposit that reappears above the checkpoint is
+counted here once, and a depositId twice in one answer is unavailable;
 more than 2,000 blocks behind is `coordinator_scan_lagging`, unavailable).
 The coordinator writes the rows of a scanned range and its checkpoint in one
 transaction. After `blindRounds` (default 10) unreadable rounds in a row the
 reconciler raises a critical `reconciler_blind` alert, and again every
-`blindRounds` rounds until a round reads. One refund transaction can be
-recorded for one transfer only. `supplyBacking` (vault locked minus every owed term other than
+`blindRounds` rounds until a round reads. All store reads of a round (rows,
+checkpoint, known depositIds) come from one read transaction. `supplyBacking` (vault locked minus every owed term other than
 the outstanding supply) below `chainOutstanding` is a deficit even when the
 vault holds more than the outstanding supply: a refund pending or an
 unscanned deposit never hides an unbacked mint. The deficit count resets only
@@ -234,14 +253,19 @@ store is `relay_store_unavailable`) and its unit has no write access to the
 coordinator directory. While the coordinator runs, an ordinary read-only
 connection reads the committed WAL; once it stopped cleanly (no `-wal`
 left), the file is read with SQLite `immutable=1`, which needs no `-shm`, and
-the reading is discarded (`relay_store_changed`) if a `-wal` appeared
-meanwhile. A `-wal` left by a crash without a usable `-shm` is unavailable.
+the reading is discarded (`relay_store_changed`) if a `-wal` appeared or
+the file's device, inode, size or modification time changed between the
+open and the end of the round. A `-wal` left by a crash without a usable `-shm` is unavailable.
 Permissions: the coordinator runs with `Group=xitcoin-bridge-relay`,
 `UMask=0027` and `StateDirectoryMode=0750` (store files `0640`, directory
 `0750`); the reconciler is in that group through `SupplementaryGroups` and
 can only read. Keep nothing secret in the coordinator's state directory (its
 signer transport tokens are systemd credentials). Create the
-`xitcoin-bridge-relay` group before installing the units.
+`xitcoin-bridge-relay` group before installing the units. Store files
+created before `UMask=0027` (mode `0600`) are fixed at every coordinator
+start by the unit's `ExecStartPre`, which runs as the coordinator user (it
+owns them and has that group), never as root, and skips symbolic links. It
+covers the default `statePath` (`/var/lib/xitcoin-bridge/coordinator/relay.sqlite`).
 
 What exists: the comparison, alerts, a pause request after a configurable
 number of consecutive deficits, and the two read-only chain readers behind
@@ -370,7 +394,9 @@ activation.
   deferred for many attempts (`attempts` in the cycle line) needs the same
   review as an unavailable signer. A re-issue that fails unexpectedly is
   reported as a critical `reissue_failed` alert with its source reference and
-  never stops the cycle.
+  a stable code (`reissue_request_invalid`, `reissue_source_mismatch`,
+  `reissue_retirement_failed`, `reissue_store_conflict`, or the error's own
+  code; never its message) and never stops the cycle.
 - A critical watcher, approval or submission worker failure halts the runtime;
   operators must investigate instead of skipping the failed stage. The
   coordinator then writes `{"event":"coordinator_stopped","stage":...,"reason":...}`

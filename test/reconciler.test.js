@@ -79,10 +79,10 @@ test("decodes the chain outstanding store value and sums in-flight transfers fro
   // reported, not counted, until an operator reviews it as owed or records
   // its refund.
   const base = { lockedNotMinted: 7n, burnedNotReleased: 3n, cronosCheckpoint: null };
-  assert.deepEqual(inFlightFromStore(store), { ...base, refundPending: 0n, unreviewedFailed: 5n, unreviewedFailedCount: 1 });
+  assert.deepEqual(inFlightFromStore(store), { ...base, refundPending: 5n, unreviewedFailed: 5n, unreviewedFailedCount: 1 });
   store.reviewFailedAsOwed("cronos", "bb".repeat(32));
   assert.deepEqual(inFlightFromStore(store), { ...base, refundPending: 5n, unreviewedFailed: 0n, unreviewedFailedCount: 0 });
-  store.recordRefund("cronos", "bb".repeat(32), `0x${"ee".repeat(32)}`);
+  store.recordRefund("cronos", "bb".repeat(32), `0x${"ee".repeat(32)}`, { logIndex: 0, amount: "5" });
   assert.deepEqual(inFlightFromStore(store), { ...base, refundPending: 0n, unreviewedFailed: 0n, unreviewedFailedCount: 0 });
   assert.throws(() => store.reviewFailedAsOwed("cronos", "bb".repeat(32)), /without a refund/);
   // A deposit above the Cronos height read is not in that vault balance yet.
@@ -265,7 +265,10 @@ test("the operator records a reviewed refund on a failed transfer only", async (
   const path = join(dir, "relay.sqlite");
   const output = [];
   const io = { stdout: { write: (text) => output.push(text) }, stderr: { write: (text) => output.push(text) },
-    loadConfig: async (file) => { if (file !== "/etc/xitcoin-bridge/coordinator.json") throw new Error("config"); return { statePath: path }; } };
+    loadConfig: async (file) => { if (file !== "/etc/xitcoin-bridge/coordinator.json") throw new Error("config"); return { statePath: path }; },
+    makeRefundVerifier: () => async (input) => { proofs.push(input); if (!paid) throw new Error("refund_log_missing"); return { logIndex: 3, amount: "5", blockNumber: 9 }; } };
+  const proofs = [];
+  let paid = false;
   const run = (args) => runRelayStoreCli(args, io);
   try {
     const store = new RelayStore(path);
@@ -279,7 +282,12 @@ test("the operator records a reviewed refund on a failed transfer only", async (
     output.length = 0;
     assert.equal(await run(["list-failed", "--config", "/etc/xitcoin-bridge/coordinator.json"]), 0);
     assert.equal(JSON.parse(output[0]).status, "owed");
+    // Not recorded until the chain shows the vault paid it.
+    assert.equal(await run(args), 1);
+    assert.equal(store.get("cronos", ref).refund_ref, null);
+    paid = true;
     assert.equal(await run(args), 0);
+    assert.deepEqual(proofs.at(-1), { refundRef: `0x${"cd".repeat(32)}`, depositId: `0x${ref}`, depositor: undefined, amount: "5" });
     assert.deepEqual(JSON.parse(output.at(-1)), { sourceChain: "cronos", sourceRef: ref, state: "failed",
       error: JSON.stringify({ refused: "amount_out_of_policy" }), refundRef: `0x${"cd".repeat(32)}`, refundReview: null });
     assert.equal(inFlightFromStore(store).refundPending, 0n);
@@ -289,8 +297,8 @@ test("the operator records a reviewed refund on a failed transfer only", async (
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
-// Review regression: a failed row from before refusal codes is not counted as
-// owed silently; it stays a warning until an operator reviews it.
+// Review regression: a failed row from before refusal codes is counted as
+// owed and stays a warning until an operator reviews it.
 test("failed transfers from before refusal codes are listed and warned about until reviewed", async () => {
   const { mkdtemp, rm } = await import("node:fs/promises");
   const { tmpdir } = await import("node:os");
@@ -312,9 +320,9 @@ test("failed transfers from before refusal codes are listed and warned about unt
       cronos: { async vaultLocked() { return { amount: 4n, height: 1 }; } }, xitcoin: { async chainOutstanding() { return { amount: 0n, height: 1 }; } } });
     const reconciler = new Reconciler({ source, alert: async (event) => { alerts.push(event); } });
     await reconciler.runOnce();
-    // Not counted as owed (a surplus until reviewed), never silent.
+    // Counted as owed (fail-safe) and reported until reviewed.
     assert.deepEqual(alerts.map((event) => [event.kind, event.severity, event.count, event.amount]),
-      [["reconciliation_failed_unreviewed", "warning", 1, "4"], ["reconciliation_surplus", "warning", undefined, undefined]]);
+      [["reconciliation_failed_unreviewed", "warning", 1, "4"]]);
     assert.equal(await runRelayStoreCli(["list-failed", "--config", "/c.json"], io), 0);
     assert.equal(JSON.parse(output.at(-1)).status, "unreviewed");
     assert.equal(await runRelayStoreCli(["review-failed", "--config", "/c.json", "--source-chain", "cronos", "--source-ref", ref], io), 0);
@@ -340,7 +348,8 @@ test("the refund of an approved deposit is recorded only once its approval is pr
   const verified = [];
   const io = { stdout: { write: (text) => output.push(text) }, stderr: { write: () => {} }, loadConfig: async () => ({ statePath: path }),
     nowUnix: () => 1_000_200,
-    makeVerifier: () => async (input) => { verified.push(input.previousDeadlineUnix); if (!evidence) throw new Error("transfer_processed"); return evidence; } };
+    makeVerifier: () => async (input) => { verified.push(input.previousDeadlineUnix); if (!evidence) throw new Error("transfer_processed"); return evidence; },
+    makeRefundVerifier: () => async () => ({ logIndex: 0, amount: "10", blockNumber: 9 }) };
   try {
     const store = new RelayStore(path);
     const item = approvedTransfer(store, "xitcoin", 3, { deadlineUnix: 1_000_000 });
@@ -364,7 +373,8 @@ test("the refund of an approved deposit is recorded only once its approval is pr
     const fresh = approvedTransfer(store, "xitcoin", 4, { deadlineUnix: 2_000_000_000 });
     assert.equal(await runRelayStoreCli(["record-refund", "--config", "/c.json", "--source-chain", "cronos", "--source-ref", fresh.sourceRef,
       "--refund-tx", `0x${"9b".repeat(32)}`, "--unmintable", "--signer-journals-closed"], io), 1);
-    assert.throws(() => store.refundUnmintable("cronos", fresh.sourceRef, { refundRef: `0x${"9b".repeat(32)}`, digest: `0x${"00".repeat(32)}`, reason: "not_mintable" }), /awaiting this refund/);
+    assert.throws(() => store.refundUnmintable("cronos", fresh.sourceRef, { refundRef: `0x${"9b".repeat(32)}`, digest: `0x${"00".repeat(32)}`, reason: "not_mintable",
+      evidence: { logIndex: 1, amount: "10" } }), /awaiting this refund/);
     store.close();
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
@@ -491,5 +501,54 @@ test("the coordinator store reads read-only while the coordinator runs and immut
     }
     await chmod(dir, 0o750);
     await unlink(`${path}-wal`);
+  } finally { await chmod(dir, 0o750).catch(() => {}); await rm(dir, { recursive: true, force: true }); }
+});
+
+// Review regression: a reorged row is not counted by the store; its deposit
+// reappearing above the checkpoint must be counted, once.
+test("a reorged deposit that reappears above the checkpoint is counted once as unscanned", async () => {
+  const { createChainReconciliationSource } = await import("../src/reconciler-sources.js");
+  const store = new RelayStore(":memory:");
+  const hash = `0x${"11".repeat(32)}`;
+  store.advanceCheckpoint("cronos", 100, hash);
+  store.observe({ sourceChain: "cronos", sourceRef: "ab".repeat(32), routeId: "r", blockHeight: 99, blockHash: hash, payload: { amount: "1000" } });
+  store.transition("cronos", "ab".repeat(32), "reorged");
+  const deposits = [{ depositId: `0x${"ab".repeat(32)}`, amount: 1000n }];
+  const source = createChainReconciliationSource({ store,
+    cronos: { async vaultLocked() { return { amount: 1000n, height: 110 }; }, async depositsBetween() { return deposits; } },
+    xitcoin: { async chainOutstanding() { return { amount: 0n, height: 1 }; } } });
+  const report = await new Reconciler({ source, alert: async () => {} }).runOnce();
+  assert.deepEqual([report.status, report.lockedNotMinted, report.unscannedDeposits], ["ok", "0", "1000"]);
+  // The same deposit twice in one answer is never summed twice.
+  deposits.push(deposits[0]);
+  assert.equal((await new Reconciler({ source, alert: async () => {} }).runOnce()).reason, "cronos_duplicate_deposit");
+  // The round's reads ran in one transaction, closed afterwards.
+  assert.equal(store.database.isTransaction, false);
+  store.close();
+});
+
+test("an immutable reading is discarded when the store file changed during the round", { skip: process.getuid?.() === 0 }, async () => {
+  const { mkdtemp, rm, chmod } = await import("node:fs/promises");
+  const { statSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { openRelayStoreReadOnly } = await import("../src/store.js");
+  const { createChainReconciliationSource } = await import("../src/reconciler-sources.js");
+  const dir = await mkdtemp(join(tmpdir(), "xitcoin-reconciler-stat-"));
+  const path = join(dir, "relay.sqlite");
+  try {
+    const store = new RelayStore(path);
+    store.advanceCheckpoint("cronos", 5, `0x${"11".repeat(32)}`);
+    store.close();
+    await chmod(dir, 0o550);
+    let calls = 0;
+    // The file's identity changes between the open and the end of the round
+    // (as if the coordinator wrote and closed in between).
+    const stat = (target) => { const value = statSync(target, { bigint: true }); calls += 1; return calls > 1 ? { ...value, mtimeNs: value.mtimeNs + 1n } : value; };
+    const source = createChainReconciliationSource({ openStore: () => openRelayStoreReadOnly(path, { stat }),
+      cronos: { async vaultLocked() { return { amount: 0n, height: 5 }; } }, xitcoin: { async chainOutstanding() { return { amount: 0n, height: 1 }; } } });
+    const event = await new Reconciler({ source, alert: async () => {} }).runOnce();
+    assert.deepEqual([event.kind, event.reason], ["reconciliation_unavailable", "relay_store_changed"]);
+    assert.ok(calls >= 2);
   } finally { await chmod(dir, 0o750).catch(() => {}); await rm(dir, { recursive: true, force: true }); }
 });

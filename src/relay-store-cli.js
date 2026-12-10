@@ -8,7 +8,11 @@
 //   review-failed --config <coordinator.json> --source-chain cronos|xitcoin --source-ref <ref>
 //       a failed transfer that is still owed (not refunded yet)
 //   record-refund --config <coordinator.json> --source-chain cronos|xitcoin --source-ref <ref> --refund-tx 0x<hash>
-//       the final refund transaction of a failed transfer
+//       the final refund transaction of a failed transfer; for a Cronos
+//       deposit, only once every Cronos origin shows that transaction final
+//       and successful with the vault's Released(refundBurnId(depositId),
+//       depositor, amount) log. One transaction may refund several deposits;
+//       one log refunds one.
 //   record-refund ... --unmintable --signer-journals-closed
 //       the refund of an approved or submitted deposit that can never mint
 //       (for example one its submitter rejected): allowed only after every
@@ -18,6 +22,7 @@ import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 import { createApprovalRetirementVerifier, retirementEvidence } from "./approval-retirement.js";
+import { createRefundVerifier } from "./refund-verifier.js";
 import { loadCoordinatorConfig } from "./coordinator-bootstrap.js";
 import { CronosRpcQuorum } from "./cronos-rpc.js";
 import { RelayStore } from "./store.js";
@@ -62,11 +67,26 @@ function defaultVerifier(config) {
     cronosVault: config.policy.cronosVault, cronosChainId: config.policy.cronosChainId, cronosConfirmations: config.cronos.confirmations });
 }
 
+function defaultRefundVerifier(config) {
+  return createRefundVerifier({ cronos: new CronosRpcQuorum({ urls: config.cronos.rpcUrls }), cronosVault: config.policy.cronosVault,
+    cronosConfirmations: config.cronos.confirmations });
+}
+
+// A Cronos deposit's refund is recorded only with the vault log that paid it.
+async function refundEvidence(store, sourceChain, sourceRef, refundRef, makeRefundVerifier, config) {
+  if (sourceChain !== "cronos") return null;
+  const current = store.get(sourceChain, sourceRef);
+  if (!current) throw new Error("not refundable");
+  const payload = JSON.parse(current.payload);
+  return makeRefundVerifier(config)({ refundRef, depositId: payload.depositId ?? `0x${current.source_ref}`, depositor: payload.depositor,
+    amount: String(payload.amount) });
+}
+
 const row = (item) => ({ sourceChain: item.source_chain, sourceRef: item.source_ref, state: item.state, error: item.error,
   refundRef: item.refund_ref, refundReview: item.refund_review });
 
 export async function runRelayStoreCli(args, { stdout = process.stdout, stderr = process.stderr, loadConfig = loadCoordinatorConfig,
-  open = (path) => new RelayStore(path), makeVerifier = defaultVerifier, nowUnix = () => Math.floor(Date.now() / 1000) } = {}) {
+  open = (path) => new RelayStore(path), makeVerifier = defaultVerifier, makeRefundVerifier = defaultRefundVerifier, nowUnix = () => Math.floor(Date.now() / 1000) } = {}) {
   let store;
   try {
     const { action, values, sourceChain, sourceRef } = parse(args);
@@ -88,7 +108,8 @@ export async function runRelayStoreCli(args, { stdout = process.stdout, stderr =
     }
     const refundRef = values.get("--refund-tx");
     if (!values.has("--unmintable")) {
-      stdout.write(`${JSON.stringify(row(store.recordRefund(sourceChain, sourceRef, refundRef)))}\n`);
+      const evidence = await refundEvidence(store, sourceChain, sourceRef, refundRef, makeRefundVerifier, config);
+      stdout.write(`${JSON.stringify(row(store.recordRefund(sourceChain, sourceRef, refundRef, evidence)))}\n`);
       return 0;
     }
     // Unmintable deposit: the persisted approval must be past its deadline and
@@ -98,7 +119,8 @@ export async function runRelayStoreCli(args, { stdout = process.stdout, stderr =
     if (sourceChain !== "cronos" || !current || !["approved", "submitted"].includes(current.state) || !request
         || current.reissue_requested !== null || request.deadlineUnix >= nowUnix()) throw new Error("not refundable");
     retirementEvidence(await makeVerifier(config)({ request, previousDeadlineUnix: request.deadlineUnix }), request.deadlineUnix);
-    stdout.write(`${JSON.stringify(row(store.refundUnmintable(sourceChain, sourceRef, { refundRef, digest: request.digest, reason: "not_mintable" })))}\n`);
+    const evidence = await refundEvidence(store, sourceChain, sourceRef, refundRef, makeRefundVerifier, config);
+    stdout.write(`${JSON.stringify(row(store.refundUnmintable(sourceChain, sourceRef, { refundRef, digest: request.digest, reason: "not_mintable", evidence })))}\n`);
     return 0;
   } catch {
     stderr.write(USAGE);

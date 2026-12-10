@@ -94,12 +94,11 @@ export function inFlightFromStore(store, { cronosHeight = null } = {}) {
     if (row.source_chain === "cronos" && cronosHeight !== null && row.block_height > cronosHeight) continue;
     if (row.state === "failed") {
       if (row.refund_ref !== null) continue;
-      // Owed: refused by the signers' policy (coordinator), or reviewed as
-      // owed by an operator. A failed row from before refusal codes is
-      // reported as unreviewed (a warning every round) until an operator
-      // records its refund or reviews it as owed.
-      if (row.refund_review === "owed" || refusedCode(row.error)) refundPending += value;
-      else { unreviewedFailed += value; unreviewedFailedCount += 1; }
+      // Fail-safe: every failed row without a refund is owed. One from before
+      // refusal codes that no operator reviewed yet is also reported (a
+      // warning every round) so it is checked before request_pause is on.
+      refundPending += value;
+      if (row.refund_review !== "owed" && !refusedCode(row.error)) { unreviewedFailed += value; unreviewedFailedCount += 1; }
       continue;
     }
     if (row.source_chain === "cronos") lockedNotMinted += value;
@@ -228,9 +227,9 @@ export class Reconciler {
     }
 
     this.unreadableRounds = 0;
-    // Failed transfers from before refusal codes are not counted as owed
-    // until an operator reviews them, but never silently: a warning each
-    // round (OPERATIONS.md, `relay-store-cli list-failed`).
+    // Failed transfers from before refusal codes are counted as owed and
+    // reported each round until an operator reviews them (OPERATIONS.md,
+    // `relay-store-cli list-failed`).
     if (unreviewed) await this.alert(Object.freeze({ severity: "warning", kind: "reconciliation_failed_unreviewed", ...unreviewed, checkedAt: nowUnix }));
     // A deficit count resets only after `confirmations` healthy rounds in a
     // row: a deficit that comes and goes still reaches the pause request.

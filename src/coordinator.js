@@ -176,6 +176,22 @@ async function retirement(verifyRetired, request, previousDeadlineUnix) {
 // example leaked signatures used before the deadline), the transfer is never
 // re-issued: it is flagged for its destination submitter, which completes it
 // from the verified release by that other transaction (released elsewhere).
+function reissueError(code) {
+  const error = new Error(code);
+  error.code = code;
+  return error;
+}
+
+// The error's own stable code (lowercase words, at most 64 characters), or
+// the given fallback.
+function reissueCode(error, fallback) {
+  try {
+    const descriptor = error && typeof error === "object" ? Object.getOwnPropertyDescriptor(error, "code") : undefined;
+    const value = descriptor && "value" in descriptor ? descriptor.value : undefined;
+    return typeof value === "string" && /^[a-z][a-z0-9_]{0,63}$/.test(value) ? value : fallback;
+  } catch { return fallback; }
+}
+
 export async function returnExpiredApprovals({ store, build, nowUnix, windowSeconds, graceSeconds = APPROVAL_REISSUE_GRACE_SECONDS,
   verifyRetired, limit = 100 }) {
   let returned = 0, processed = 0;
@@ -189,20 +205,24 @@ export async function returnExpiredApprovals({ store, build, nowUnix, windowSeco
       if (transfer.processed_elsewhere !== null) { waiting.push("awaiting_release_elsewhere"); continue; }
       const previous = store.approvalRequest(transfer.source_chain, transfer.source_ref);
       if (!previous || previous.deadlineUnix + graceSeconds >= nowUnix) { waiting.push("approval_reissue_grace"); continue; }
-      const next = build(transfer, nowUnix + windowSeconds);
+      let next;
+      try { next = build(transfer, nowUnix + windowSeconds); } catch { throw reissueError("reissue_request_invalid"); }
       if (approvalSourceKey(next) !== approvalSourceKey(previous) || approvalContentHash(next) !== approvalContentHash(previous)) {
-        throw new Error("re-issued approval request does not match the persisted source event");
+        throw reissueError("reissue_source_mismatch");
       }
-      const retired = await retirement(verifyRetired, next, previous.deadlineUnix);
+      let retired;
+      try { retired = await retirement(verifyRetired, next, previous.deadlineUnix); } catch (error) { throw reissueError(reissueCode(error, "reissue_retirement_failed")); }
       if (retired.wait === "transfer_processed") {
         if (store.markProcessedElsewhere(transfer.source_chain, transfer.source_ref, { digest: previous.digest })) processed += 1;
       }
       if (retired.wait) { waiting.push(retired.wait); continue; }
-      store.returnForReissue(transfer.source_chain, transfer.source_ref, previous, next, { nowUnix });
+      try { store.returnForReissue(transfer.source_chain, transfer.source_ref, previous, next, { nowUnix }); } catch { throw reissueError("reissue_store_conflict"); }
       returned += 1;
-    } catch {
+    } catch (error) {
+      // Only a stable code leaves: never the error's message.
+      const code = reissueCode(error, "reissue_failed");
       waiting.push("reissue_failed");
-      failed.push(Object.freeze({ sourceChain: transfer.source_chain, sourceRef: transfer.source_ref, code: "reissue_failed" }));
+      failed.push(Object.freeze({ sourceChain: transfer.source_chain, sourceRef: transfer.source_ref, code }));
     }
   }
   return Object.freeze({ returned, processedElsewhere: processed, waiting: Object.freeze(waiting), failed: Object.freeze(failed) });

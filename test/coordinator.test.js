@@ -463,27 +463,68 @@ test("approval backoff doubles from 15 seconds up to 5 minutes", () => {
   assert.deepEqual([1, 2, 3, 4, 5, 6, 50].map(approvalBackoffSeconds), [15, 30, 60, 120, 240, 300, 300]);
 });
 
-test("a refund is recorded once, only on a failed transfer", () => {
+test("a refund is recorded once, only on a failed transfer, with the vault log that paid it", () => {
   const store = new RelayStore();
   const ref = `0x${"ab".repeat(32)}`;
   store.observe({ sourceChain: "cronos", sourceRef: ref, routeId: "route", blockHeight: 1, blockHash, payload: { amount: "1" } });
   store.transition("cronos", ref, "finalized");
   const refundTx = `0x${"cd".repeat(32)}`;
-  assert.throws(() => store.recordRefund("cronos", ref, refundTx), /only a failed/);
+  const log0 = { logIndex: 0, amount: "1" };
+  assert.throws(() => store.recordRefund("cronos", ref, refundTx, log0), /only a failed/);
   store.refuseTransfer("cronos", ref, { code: "amount_out_of_policy" });
   assert.throws(() => store.refuseTransfer("cronos", ref, { code: "amount_out_of_policy" }), /only a finalized/);
-  assert.throws(() => store.recordRefund("cronos", ref, "0x1234"), /32-byte/);
-  assert.equal(store.recordRefund("cronos", ref, refundTx.toUpperCase().replace("0X", "0x")).refund_ref, refundTx);
-  assert.equal(store.recordRefund("cronos", ref, refundTx).refund_ref, refundTx);
-  assert.throws(() => store.recordRefund("cronos", ref, `0x${"ef".repeat(32)}`), /another refund/);
-  // One refund transaction settles one transfer only.
-  const other = `0x${"ac".repeat(32)}`;
-  store.observe({ sourceChain: "cronos", sourceRef: other, routeId: "route", blockHeight: 1, blockHash, payload: { amount: "1" } });
-  store.transition("cronos", other, "finalized");
-  store.refuseTransfer("cronos", other, { code: "amount_out_of_policy" });
-  assert.throws(() => store.recordRefund("cronos", other, refundTx), /already recorded for another transfer/);
+  assert.throws(() => store.recordRefund("cronos", ref, "0x1234", log0), /32-byte/);
+  assert.throws(() => store.recordRefund("cronos", ref, refundTx), /verified Released log/);
+  assert.throws(() => store.recordRefund("cronos", ref, refundTx, { logIndex: 0, amount: "2" }), /deposit amount/);
+  assert.equal(store.recordRefund("cronos", ref, refundTx.toUpperCase().replace("0X", "0x"), log0).refund_ref, refundTx);
+  assert.equal(store.recordRefund("cronos", ref, refundTx, log0).refund_ref, refundTx);
+  assert.throws(() => store.recordRefund("cronos", ref, `0x${"ef".repeat(32)}`, log0), /another refund/);
+  // One transaction may refund several deposits, one log each; a log never
+  // settles two transfers.
+  const failed = (sourceRef) => {
+    store.observe({ sourceChain: "cronos", sourceRef, routeId: "route", blockHeight: 1, blockHash, payload: { amount: "1" } });
+    store.transition("cronos", sourceRef, "finalized");
+    store.refuseTransfer("cronos", sourceRef, { code: "amount_out_of_policy" });
+  };
+  const other = `0x${"ac".repeat(32)}`, third = `0x${"ad".repeat(32)}`;
+  failed(other); failed(third);
+  assert.throws(() => store.recordRefund("cronos", other, refundTx, log0), /already recorded for another transfer/);
   assert.equal(store.get("cronos", other).refund_ref, null);
+  assert.equal(store.recordRefund("cronos", other, refundTx, { logIndex: 1, amount: "1" }).refund_ref, refundTx);
+  assert.equal(store.recordRefund("cronos", third, refundTx, { logIndex: 2, amount: "1" }).refund_ref, refundTx);
   store.close();
+});
+
+// Review regression: a unique index on transfers(refund_ref) crashed opening
+// a store that already held one refund transaction on several rows.
+test("a store with one refund transaction on several legacy rows opens and reports them", async () => {
+  const { mkdtemp, rm } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { DatabaseSync } = await import("node:sqlite");
+  const dir = await mkdtemp(join(tmpdir(), "xitcoin-store-legacy-refunds-"));
+  const path = join(dir, "relay.sqlite");
+  try {
+    const first = new RelayStore(path);
+    for (const sourceRef of ["aa".repeat(32), "bb".repeat(32)]) {
+      first.observe({ sourceChain: "cronos", sourceRef, routeId: "route", blockHeight: 1, blockHash, payload: { amount: "3" } });
+      first.transition("cronos", sourceRef, "finalized");
+      first.refuseTransfer("cronos", sourceRef, { code: "amount_out_of_policy" });
+    }
+    first.close();
+    // A store from before refund records: the same refund on both rows.
+    const raw = new DatabaseSync(path);
+    raw.exec(`DROP TABLE refunds; UPDATE transfers SET refund_ref = '0x${"cd".repeat(32)}'`);
+    raw.close();
+    const warnings = [];
+    const store = new RelayStore(path, { onWarning: (entry) => warnings.push(entry) });
+    assert.deepEqual(warnings, [{ alert: "refund_shared_unverified", severity: "critical", refundRef: `0x${"cd".repeat(32)}`, transfers: 2 }]);
+    assert.equal(store.database.prepare("SELECT count(*) AS n FROM refunds").get().n, 2);
+    // Verifying one of them attaches its log.
+    assert.equal(store.recordRefund("cronos", "aa".repeat(32), `0x${"cd".repeat(32)}`, { logIndex: 4, amount: "3" }).refund_ref, `0x${"cd".repeat(32)}`);
+    assert.equal(store.database.prepare("SELECT log_index FROM refunds WHERE source_ref = ?").get("aa".repeat(32)).log_index, 4);
+    store.close();
+  } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
 test("one re-issue that fails is reported and never stops the other re-issues", async () => {
@@ -503,8 +544,24 @@ test("one re-issue that fails is reported and never stops the other re-issues", 
   const result = await returnExpiredApprovals({ store, build, nowUnix: 1_900_000_500, windowSeconds: 600,
     verifyRetired: async () => ({ retired: true }) });
   assert.equal(result.returned, 1);
-  assert.deepEqual(result.failed, [{ sourceChain: bad.sourceChain, sourceRef: bad.sourceRef.toLowerCase(), code: "reissue_failed" }]);
+  assert.deepEqual(result.failed, [{ sourceChain: bad.sourceChain, sourceRef: bad.sourceRef.toLowerCase(), code: "reissue_request_invalid" }]);
   assert.equal(store.get(good.sourceChain, good.sourceRef).state, "finalized");
   assert.equal(store.get(bad.sourceChain, bad.sourceRef).state, "approved");
+  // A request that no longer matches the persisted source event, and a
+  // verifier failing with a secret in its message: distinct stable codes only.
+  const third = approvedTransfer(store, "cronos", 3, { deadlineUnix: 1_900_000_030 });
+  assert.equal(store.requestReissue(third.sourceChain, third.sourceRef, { digest: third.request.digest }), true);
+  const changed = (transfer, deadlineUnix) => buildTransferApprovalRequest({
+    transfer: { ...transfer, state: "finalized", payload: JSON.stringify({ ...JSON.parse(transfer.payload), amount: "11" }) },
+    routeId: XITCOIN_TESTNET_ROUTE_ID, cronosRouteId: TESTNET_ROUTE_ID, cronosChainId: 338, cronosVault: "0x1c94273C0b199b139D82da3786C9eCbE189D5919",
+    xitcoinChainId: "xitcoin-testnet-v2-1", signerSetVersion: 1, deadlineUnix });
+  const mismatch = await returnExpiredApprovals({ store, build: changed, nowUnix: 1_900_000_500, windowSeconds: 600, verifyRetired: async () => ({ retired: true }) });
+  assert.ok(mismatch.failed.some((item) => item.sourceRef === third.sourceRef.toLowerCase() && item.code === "reissue_source_mismatch"));
+  const leaky = await returnExpiredApprovals({ store, build: (transfer, deadlineUnix) => buildTransferApprovalRequest({ transfer: { ...transfer, state: "finalized" },
+    routeId: XITCOIN_TESTNET_ROUTE_ID, cronosRouteId: TESTNET_ROUTE_ID, cronosChainId: 338, cronosVault: "0x1c94273C0b199b139D82da3786C9eCbE189D5919",
+    xitcoinChainId: "xitcoin-testnet-v2-1", signerSetVersion: 1, deadlineUnix }),
+    nowUnix: 1_900_000_500, windowSeconds: 600, verifyRetired: async () => { throw new Error("https://user:secret@rpc.example failed"); } });
+  assert.deepEqual(leaky.failed.map((item) => item.code), ["reissue_retirement_failed", "reissue_retirement_failed"]);
+  assert.doesNotMatch(JSON.stringify(leaky), /secret/);
   store.close();
 });

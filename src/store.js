@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 
 import { approvalContentHash, approvalSourceKey, buildApprovalRequest, reissueDeclaration } from "./approvals.js";
@@ -63,10 +63,11 @@ function reissueMarker(value) {
 //   read-only to the reader, so no -shm can be created): the file is opened
 //   `immutable=1`, which needs neither. A clean close checkpointed every
 //   commit into the file. `consistent()` then reports false if a -wal has
-//   appeared meanwhile (the coordinator started), and the reading is
-//   discarded.
+//   appeared or the file changed (device, inode, size, mtime) meanwhile (the
+//   coordinator started), and the reading is discarded.
 // - A -wal left without a usable -shm (a crash): unavailable, never a guess.
-export function openRelayStoreReadOnly(path, { busyTimeoutMs = RELAY_STORE_BUSY_TIMEOUT_MS, exists = existsSync } = {}) {
+export function openRelayStoreReadOnly(path, { busyTimeoutMs = RELAY_STORE_BUSY_TIMEOUT_MS, exists = existsSync,
+  stat = (target) => statSync(target, { bigint: true }) } = {}) {
   if (typeof path !== "string" || !path.startsWith("/") || /[?#%]/.test(path)) throw new Error("relay store path must be absolute");
   if (!exists(path)) throw new Error("relay store is unavailable");
   let database;
@@ -78,12 +79,22 @@ export function openRelayStoreReadOnly(path, { busyTimeoutMs = RELAY_STORE_BUSY_
     try { database?.close(); } catch { /* Failed open. */ }
   }
   if (exists(`${path}-wal`)) throw new Error("relay store is unavailable");
+  // Identity of the file under the immutable reading: any change of device,
+  // inode, size or modification time, or a -wal appearing, before the round
+  // ends discards it.
+  const identity = () => { const value = stat(path); return `${value.dev}:${value.ino}:${value.size}:${value.mtimeNs}`; };
+  const before = identity();
   database = new DatabaseSync(`file:${path}?immutable=1`, { readOnly: true, timeout: busyTimeoutMs });
-  return Object.freeze({ database, mode: "immutable", consistent: () => !exists(`${path}-wal`), close() { database.close(); } });
+  return Object.freeze({ database, mode: "immutable", close() { database.close(); },
+    consistent: () => { try { return !exists(`${path}-wal`) && identity() === before; } catch { return false; } } });
+}
+
+function defaultWarning(entry) {
+  process.stderr.write(`${JSON.stringify(entry)}\n`);
 }
 
 export class RelayStore {
-  constructor(path = ":memory:", { busyTimeoutMs = RELAY_STORE_BUSY_TIMEOUT_MS } = {}) {
+  constructor(path = ":memory:", { busyTimeoutMs = RELAY_STORE_BUSY_TIMEOUT_MS, onWarning = defaultWarning } = {}) {
     if (!Number.isSafeInteger(busyTimeoutMs) || busyTimeoutMs < 0 || busyTimeoutMs > 60_000) throw new Error("invalid RelayStore busy timeout");
     this.database = new DatabaseSync(path, { timeout: busyTimeoutMs });
     this.database.exec(`
@@ -157,8 +168,31 @@ export class RelayStore {
     // (counted as refund pending). Without it, and without a refund, such a
     // row is reported as unreviewed by the reconciler.
     if (!columns.has("refund_review")) this.database.exec("ALTER TABLE transfers ADD COLUMN refund_review TEXT");
-    // One refund transaction settles one transfer, never two.
-    this.database.exec("CREATE UNIQUE INDEX IF NOT EXISTS transfers_refund_ref ON transfers(refund_ref) WHERE refund_ref IS NOT NULL");
+    // One record per refunded transfer. A refund transaction may refund
+    // several deposits (one vault Released log each); one log never settles
+    // two transfers. `log_index` is null only for a refund recorded before
+    // on-chain verification (legacy) or on Xitcoin.
+    this.database.exec(`
+      DROP INDEX IF EXISTS transfers_refund_ref;
+      CREATE TABLE IF NOT EXISTS refunds (
+        source_chain TEXT NOT NULL,
+        source_ref TEXT NOT NULL,
+        refund_ref TEXT NOT NULL,
+        log_index INTEGER,
+        amount TEXT NOT NULL,
+        recorded_at INTEGER NOT NULL,
+        PRIMARY KEY (source_chain, source_ref)
+      ) STRICT;
+      CREATE UNIQUE INDEX IF NOT EXISTS refunds_log ON refunds(refund_ref, log_index) WHERE log_index IS NOT NULL;
+      INSERT OR IGNORE INTO refunds (source_chain, source_ref, refund_ref, log_index, amount, recorded_at)
+        SELECT source_chain, source_ref, refund_ref, NULL, CAST(json_extract(payload, '$.amount') AS TEXT), updated_at
+        FROM transfers WHERE refund_ref IS NOT NULL;
+    `);
+    // Unverified records sharing one refund transaction are never rejected
+    // (a batched refund is legitimate) but always reported for review.
+    for (const duplicate of this.unverifiedSharedRefunds()) {
+      try { onWarning(Object.freeze({ alert: "refund_shared_unverified", severity: "critical", refundRef: duplicate.refund_ref, transfers: duplicate.transfers })); } catch { /* Never blocks opening. */ }
+    }
     // Every approval request that was replaced by a re-issue, with its
     // approvals and the destination transaction bound to it. Append-only.
     this.database.exec(`
@@ -301,24 +335,23 @@ export class RelayStore {
     return this.transition(sourceChain, sourceRef, "failed", { error: JSON.stringify({ refused: code }) });
   }
 
+  // Refund transactions recorded without a verified log for more than one
+  // transfer.
+  unverifiedSharedRefunds() {
+    return this.database.prepare(`SELECT refund_ref, count(*) AS transfers FROM refunds WHERE log_index IS NULL
+      GROUP BY refund_ref HAVING count(*) > 1 ORDER BY refund_ref`).all();
+  }
+
   // Records the reviewed refund of a failed transfer: the transaction that
-  // returned the funds (32-byte hash). Set once; idempotent for the same value.
-  recordRefund(sourceChain, sourceRef, refundRef) {
-    const reference = String(refundRef ?? "").toLowerCase();
-    if (!/^0x[0-9a-f]{64}$/.test(reference)) throw new Error("refund reference must be a 32-byte transaction hash");
-    const statement = this.database.prepare(`
+  // returned the funds (32-byte hash) and, for a Cronos deposit, the verified
+  // vault Released log ({ logIndex, amount }) that paid exactly its amount.
+  // Set once; idempotent for the same values.
+  recordRefund(sourceChain, sourceRef, refundRef, evidence = null) {
+    return this.#refund(sourceChain, sourceRef, refundRef, evidence, `
       UPDATE transfers SET refund_ref = ?, updated_at = ?
       WHERE source_chain = ? AND source_ref = ? AND state = 'failed' AND (refund_ref IS NULL OR refund_ref = ?)
-    `);
-    let result;
-    try {
-      result = statement.run(reference, Math.floor(Date.now() / 1000), sourceChain, sourceRef.toLowerCase(), reference);
-    } catch (error) {
-      if (/UNIQUE/.test(String(error?.message))) throw new Error("this refund transaction is already recorded for another transfer");
-      throw error;
-    }
-    if (result.changes !== 1) throw new Error("only a failed transfer without another refund may record a refund");
-    return this.get(sourceChain, sourceRef);
+    `, (statement, reference, now, ref) => statement.run(reference, now, sourceChain, ref, reference),
+    "only a failed transfer without another refund may record a refund");
   }
 
   // Records the refund of an approved or submitted Cronos deposit that can
@@ -327,25 +360,53 @@ export class RelayStore {
   // still exactly the reviewed approval (same digest, no re-issue requested).
   // The caller must first have proved the approval dead and unused on the
   // destination, after every signer journal closed the deposit.
-  refundUnmintable(sourceChain, sourceRef, { refundRef, digest, reason }) {
-    const reference = String(refundRef ?? "").toLowerCase();
+  refundUnmintable(sourceChain, sourceRef, { refundRef, digest, reason, evidence = null }) {
     const expected = String(digest ?? "").toLowerCase();
     if (sourceChain !== "cronos") throw new Error("only an inbound deposit can be refunded as unmintable");
-    if (!/^0x[0-9a-f]{64}$/.test(reference) || !/^0x[0-9a-f]{64}$/.test(expected)) throw new Error("refund reference and digest must contain 32 bytes");
+    if (!/^0x[0-9a-f]{64}$/.test(expected)) throw new Error("refund reference and digest must contain 32 bytes");
     if (typeof reason !== "string" || !/^[a-z][a-z0-9_]{0,63}$/.test(reason)) throw new Error("invalid refund reason");
-    let result;
+    return this.#refund(sourceChain, sourceRef, refundRef, evidence, `
+      UPDATE transfers SET state = 'failed', error = ?, refund_ref = ?, updated_at = ?
+      WHERE source_chain = 'cronos' AND source_ref = ? AND state IN ('approved', 'submitted') AND refund_ref IS NULL
+        AND reissue_requested IS NULL AND json_extract(approval_request, '$.digest') = ?
+    `, (statement, reference, now, ref) => statement.run(JSON.stringify({ refunded: reason }), reference, now, ref, expected),
+    "transfer is not an approved deposit awaiting this refund");
+  }
+
+  #refund(sourceChain, sourceRef, refundRef, evidence, sql, run, refusal) {
+    const reference = String(refundRef ?? "").toLowerCase();
+    if (!/^0x[0-9a-f]{64}$/.test(reference)) throw new Error("refund reference must be a 32-byte transaction hash");
+    const ref = String(sourceRef ?? "").toLowerCase();
+    const current = this.get(sourceChain, ref);
+    if (!current) throw new Error(refusal);
+    const amount = String(JSON.parse(current.payload).amount);
+    let logIndex = null;
+    if (sourceChain === "cronos") {
+      if (!evidence || !Number.isSafeInteger(evidence.logIndex) || evidence.logIndex < 0) throw new Error("a Cronos refund needs its verified Released log");
+      if (String(evidence.amount) !== amount) throw new Error("the refund log does not pay the deposit amount");
+      logIndex = evidence.logIndex;
+    } else if (evidence !== null) throw new Error("unexpected refund evidence");
+    const now = Math.floor(Date.now() / 1000);
+    this.database.exec("BEGIN IMMEDIATE");
     try {
-      result = this.database.prepare(`
-        UPDATE transfers SET state = 'failed', error = ?, refund_ref = ?, updated_at = ?
-        WHERE source_chain = 'cronos' AND source_ref = ? AND state IN ('approved', 'submitted') AND refund_ref IS NULL
-          AND reissue_requested IS NULL AND json_extract(approval_request, '$.digest') = ?
-      `).run(JSON.stringify({ refunded: reason }), reference, Math.floor(Date.now() / 1000), sourceRef.toLowerCase(), expected);
+      if (run(this.database.prepare(sql), reference, now, ref).changes !== 1) throw new Error(refusal);
+      const existing = this.database.prepare("SELECT refund_ref, log_index FROM refunds WHERE source_chain = ? AND source_ref = ?").get(sourceChain, ref);
+      if (existing) {
+        if (existing.refund_ref !== reference || (existing.log_index !== null && existing.log_index !== logIndex)) throw new Error(refusal);
+        if (existing.log_index === null && logIndex !== null) {
+          this.database.prepare("UPDATE refunds SET log_index = ? WHERE source_chain = ? AND source_ref = ?").run(logIndex, sourceChain, ref);
+        }
+      } else {
+        this.database.prepare("INSERT INTO refunds (source_chain, source_ref, refund_ref, log_index, amount, recorded_at) VALUES (?, ?, ?, ?, ?, ?)")
+          .run(sourceChain, ref, reference, logIndex, amount, now);
+      }
+      this.database.exec("COMMIT");
     } catch (error) {
-      if (/UNIQUE/.test(String(error?.message))) throw new Error("this refund transaction is already recorded for another transfer");
+      this.database.exec("ROLLBACK");
+      if (/UNIQUE/.test(String(error?.message))) throw new Error("this refund log is already recorded for another transfer");
       throw error;
     }
-    if (result.changes !== 1) throw new Error("transfer is not an approved deposit awaiting this refund");
-    return this.get(sourceChain, sourceRef);
+    return this.get(sourceChain, ref);
   }
 
   // Operator review of a failed transfer without a refusal code: it is owed

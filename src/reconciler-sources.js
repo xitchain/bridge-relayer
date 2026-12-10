@@ -176,28 +176,42 @@ export function createChainReconciliationSource({ cronos, xitcoin, store, openSt
     chainOutstanding: () => xitcoin.chainOutstanding(),
     async inFlight({ cronosHeight = null } = {}) {
       let view;
+      let reading = false;
       try {
         try {
           view = store ?? openStore();
+          // Every store read of the round (rows, checkpoint, known deposits)
+          // comes from one read transaction: one snapshot of the coordinator.
+          view.database.exec("BEGIN");
+          reading = true;
           const pending = inFlightFromStore(view, { cronosHeight });
           let unscannedDeposits = 0n;
           if (cronosHeight !== null && pending.cronosCheckpoint !== null && pending.cronosCheckpoint < cronosHeight) {
             if (typeof cronos.depositsBetween !== "function") throw new ReconciliationReadError("unavailable", "coordinator_scan_lagging");
-            // A deposit the store already holds (any state) is counted there,
-            // never twice, whatever the checkpoint says.
-            const known = view.database.prepare("SELECT 1 FROM transfers WHERE source_chain = 'cronos' AND source_ref = ?");
+            // A deposit the store holds (any live state) is counted there,
+            // never twice, whatever the checkpoint says. A reorged row is not
+            // counted by the store: if its deposit reappears on the vault, it
+            // is counted here, once.
+            const known = view.database.prepare("SELECT 1 FROM transfers WHERE source_chain = 'cronos' AND source_ref = ? AND state <> 'reorged'");
+            const seen = new Set();
             for (const deposit of await cronos.depositsBetween(pending.cronosCheckpoint + 1, cronosHeight)) {
-              if (!known.get(String(deposit.depositId).toLowerCase().replace(/^0x/, ""))) unscannedDeposits += BigInt(deposit.amount);
+              const key = String(deposit.depositId).toLowerCase().replace(/^0x/, "");
+              if (seen.has(key)) throw new ReconciliationReadError("unavailable", "cronos_duplicate_deposit");
+              seen.add(key);
+              if (!known.get(key)) unscannedDeposits += BigInt(deposit.amount);
             }
           }
+          view.database.exec("COMMIT");
+          reading = false;
           // A stopped coordinator's store read as immutable: discard the
-          // reading if the coordinator started meanwhile.
+          // reading if the file changed or the coordinator started meanwhile.
           if (typeof view.consistent === "function" && !view.consistent()) throw new ReconciliationReadError("unavailable", "relay_store_changed");
           return Object.freeze({ ...pending, unscannedDeposits });
         } catch (error) {
           throw error instanceof ReconciliationReadError ? error : new ReconciliationReadError("unavailable", "relay_store_unavailable");
         }
       } finally {
+        if (reading) try { view.database.exec("ROLLBACK"); } catch { /* Read transaction. */ }
         if (!store) try { view?.close(); } catch { /* Read-only view. */ }
       }
     },
