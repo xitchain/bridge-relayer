@@ -190,6 +190,9 @@ export function createChainReconciliationSource({ cronos, xitcoin, store, openSt
               if (!known.get(String(deposit.depositId).toLowerCase().replace(/^0x/, ""))) unscannedDeposits += BigInt(deposit.amount);
             }
           }
+          // A stopped coordinator's store read as immutable: discard the
+          // reading if the coordinator started meanwhile.
+          if (typeof view.consistent === "function" && !view.consistent()) throw new ReconciliationReadError("unavailable", "relay_store_changed");
           return Object.freeze({ ...pending, unscannedDeposits });
         } catch (error) {
           throw error instanceof ReconciliationReadError ? error : new ReconciliationReadError("unavailable", "relay_store_unavailable");

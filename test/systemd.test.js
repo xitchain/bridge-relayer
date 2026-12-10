@@ -65,3 +65,13 @@ test("the reconciler cannot write the coordinator's store", async () => {
   assert.match(body, /^ReadWritePaths=\/var\/lib\/xitcoin-bridge\/reconciler$/m);
   assert.doesNotMatch(body, /^ReadWritePaths=.*coordinator/m);
 });
+
+test("the reconciler's relay group can read the coordinator's store, never write it", async () => {
+  const coordinator = await readFile(new URL("../ops/systemd/xitcoin-bridge-coordinator.service", import.meta.url), "utf8");
+  for (const line of ["Group=xitcoin-bridge-relay", "UMask=0027", "StateDirectory=xitcoin-bridge/coordinator", "StateDirectoryMode=0750"]) {
+    assert.match(coordinator, new RegExp(`^${line}$`, "m"), line);
+  }
+  assert.doesNotMatch(coordinator, /^UMask=00[0-2][0-6]$/m);
+  const reconciler = await readFile(new URL("../ops/systemd/xitcoin-bridge-reconciler.service", import.meta.url), "utf8");
+  assert.match(reconciler, /^SupplementaryGroups=xitcoin-bridge-relay$/m);
+});

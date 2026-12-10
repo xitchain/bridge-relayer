@@ -6,8 +6,11 @@ Wants=network-online.target
 [Service]
 Type=simple
 User=xitcoin-bridge-coordinator
-Group=xitcoin-bridge-coordinator
-UMask=0077
+# The RelayStore (and its -wal/-shm) is group-readable by the shared relay
+# group, which the reconciler joins read-only: files 0640, directory 0750.
+# Nothing secret lives there: credentials stay in $CREDENTIALS_DIRECTORY.
+Group=xitcoin-bridge-relay
+UMask=0027
 LimitCORE=0
 WorkingDirectory=/opt/xitcoin-bridge-relayer/current
 ExecStart=/opt/xitcoin-bridge-node/24.19.0/bin/node --jitless /opt/xitcoin-bridge-relayer/current/src/coordinator-cli.js /etc/xitcoin-bridge/coordinator.json
@@ -17,6 +20,7 @@ LoadCredentialEncrypted=signer-3-transport-token:/etc/credstore.encrypted/xitcoi
 Restart=on-failure
 RestartSec=5s
 StateDirectory=xitcoin-bridge/coordinator
+StateDirectoryMode=0750
 NoNewPrivileges=true
 PrivateDevices=true
 PrivateTmp=true

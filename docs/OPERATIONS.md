@@ -212,7 +212,17 @@ after `deficitRounds` healthy rounds in a row, so a deficit that comes and
 goes still reaches the pause request. The reconciler opens the coordinator
 store read-only for each round (no schema change, no write; an unreadable
 store is `relay_store_unavailable`) and its unit has no write access to the
-coordinator directory.
+coordinator directory. While the coordinator runs, an ordinary read-only
+connection reads the committed WAL; once it stopped cleanly (no `-wal`
+left), the file is read with SQLite `immutable=1`, which needs no `-shm`, and
+the reading is discarded (`relay_store_changed`) if a `-wal` appeared
+meanwhile. A `-wal` left by a crash without a usable `-shm` is unavailable.
+Permissions: the coordinator runs with `Group=xitcoin-bridge-relay`,
+`UMask=0027` and `StateDirectoryMode=0750` (store files `0640`, directory
+`0750`); the reconciler is in that group through `SupplementaryGroups` and
+can only read. Keep nothing secret in the coordinator's state directory (its
+signer transport tokens are systemd credentials). Create the
+`xitcoin-bridge-relay` group before installing the units.
 
 What exists: the comparison, alerts, a pause request after a configurable
 number of consecutive deficits, and the two read-only chain readers behind

@@ -350,3 +350,53 @@ test("a reconciler that cannot read for many rounds in a row raises a critical b
   assert.equal(reconciler.unreadableRounds, 0);
   assert.throws(() => new Reconciler({ source: readings, alert: async () => {}, blindRounds: 0 }), /blind rounds/);
 });
+
+// Review regression: with the coordinator stopped (no -wal or -shm left) and
+// its directory read-only to the reconciler, the read-only open failed.
+test("the coordinator store reads read-only while the coordinator runs and immutable once it stopped cleanly", async () => {
+  const { mkdtemp, rm, chmod, writeFile, unlink } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { openRelayStoreReadOnly } = await import("../src/store.js");
+  const { createChainReconciliationSource } = await import("../src/reconciler-sources.js");
+  const dir = await mkdtemp(join(tmpdir(), "xitcoin-reconciler-ro-"));
+  const path = join(dir, "relay.sqlite");
+  const hash = `0x${"11".repeat(32)}`;
+  const source = () => createChainReconciliationSource({ cronos: { async vaultLocked() { return { amount: 7n, height: 5 }; } },
+    xitcoin: { async chainOutstanding() { return { amount: 0n, height: 1 }; } }, openStore: () => openRelayStoreReadOnly(path) });
+  try {
+    const store = new RelayStore(path);
+    store.observe({ sourceChain: "cronos", sourceRef: "aa".repeat(32), routeId: "r", blockHeight: 5, blockHash: hash, payload: { amount: "7" } });
+    store.advanceCheckpoint("cronos", 5, hash);
+    // Running: the uncheckpointed WAL content is visible.
+    const running = openRelayStoreReadOnly(path);
+    assert.equal(running.mode, "read_only");
+    assert.equal(inFlightFromStore(running).lockedNotMinted, 7n);
+    running.close();
+    assert.equal((await new Reconciler({ source: source(), alert: async () => {} }).runOnce()).status, "ok");
+    store.close();
+    // Stopped cleanly, directory and file read-only to the reader.
+    await chmod(path, 0o440);
+    await chmod(dir, 0o550);
+    const stopped = openRelayStoreReadOnly(path);
+    if (process.getuid?.() !== 0) assert.equal(stopped.mode, "immutable");
+    assert.equal(inFlightFromStore(stopped).lockedNotMinted, 7n);
+    stopped.close();
+    assert.equal((await new Reconciler({ source: source(), alert: async () => {} }).runOnce()).status, "ok");
+    // A -wal appearing (the coordinator restarted) discards an immutable reading;
+    // a -wal without a usable -shm is unavailable, never guessed.
+    const view = openRelayStoreReadOnly(path);
+    await chmod(dir, 0o750);
+    await writeFile(`${path}-wal`, "");
+    if (view.mode === "immutable") assert.equal(view.consistent(), false);
+    view.close();
+    await chmod(dir, 0o550);
+    if (process.getuid?.() !== 0) {
+      assert.throws(() => openRelayStoreReadOnly(path), /unavailable/);
+      const event = await new Reconciler({ source: source(), alert: async () => {} }).runOnce();
+      assert.deepEqual([event.kind, event.reason], ["reconciliation_unavailable", "relay_store_unavailable"]);
+    }
+    await chmod(dir, 0o750);
+    await unlink(`${path}-wal`);
+  } finally { await chmod(dir, 0o750).catch(() => {}); await rm(dir, { recursive: true, force: true }); }
+});

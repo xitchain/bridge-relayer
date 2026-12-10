@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 
 import { approvalContentHash, approvalSourceKey, buildApprovalRequest, reissueDeclaration } from "./approvals.js";
@@ -54,12 +55,31 @@ function reissueMarker(value) {
 }
 
 // Read-only view of the coordinator's RelayStore for the reconciler: no
-// schema change, no write, no WAL checkpoint. Opening fails if the file does
-// not exist; the caller treats that as an unavailable reading.
-export function openRelayStoreReadOnly(path, { busyTimeoutMs = RELAY_STORE_BUSY_TIMEOUT_MS } = {}) {
-  if (typeof path !== "string" || !path.startsWith("/")) throw new Error("relay store path must be absolute");
-  const database = new DatabaseSync(path, { readOnly: true, timeout: busyTimeoutMs });
-  return Object.freeze({ database, close() { database.close(); } });
+// schema change, no write, no WAL checkpoint, never any write to the
+// coordinator's directory.
+// - Coordinator running (WAL with -wal and -shm present): an ordinary
+//   read-only connection, which sees the committed WAL content.
+// - Coordinator stopped after a clean close (no -wal left; the directory is
+//   read-only to the reader, so no -shm can be created): the file is opened
+//   `immutable=1`, which needs neither. A clean close checkpointed every
+//   commit into the file. `consistent()` then reports false if a -wal has
+//   appeared meanwhile (the coordinator started), and the reading is
+//   discarded.
+// - A -wal left without a usable -shm (a crash): unavailable, never a guess.
+export function openRelayStoreReadOnly(path, { busyTimeoutMs = RELAY_STORE_BUSY_TIMEOUT_MS, exists = existsSync } = {}) {
+  if (typeof path !== "string" || !path.startsWith("/") || /[?#%]/.test(path)) throw new Error("relay store path must be absolute");
+  if (!exists(path)) throw new Error("relay store is unavailable");
+  let database;
+  try {
+    database = new DatabaseSync(path, { readOnly: true, timeout: busyTimeoutMs });
+    database.prepare("SELECT 1 FROM transfers LIMIT 1").all();
+    return Object.freeze({ database, mode: "read_only", consistent: () => true, close() { database.close(); } });
+  } catch {
+    try { database?.close(); } catch { /* Failed open. */ }
+  }
+  if (exists(`${path}-wal`)) throw new Error("relay store is unavailable");
+  database = new DatabaseSync(`file:${path}?immutable=1`, { readOnly: true, timeout: busyTimeoutMs });
+  return Object.freeze({ database, mode: "immutable", consistent: () => !exists(`${path}-wal`), close() { database.close(); } });
 }
 
 export class RelayStore {
