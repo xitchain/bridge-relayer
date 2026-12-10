@@ -1,6 +1,6 @@
 import { constants as fsConstants } from "node:fs";
 import { open as openDefault } from "node:fs/promises";
-import { basename, dirname, isAbsolute } from "node:path";
+import { isAbsolute } from "node:path";
 import { getAddress } from "ethers";
 
 import { createApprovalRetirementVerifier } from "./approval-retirement.js";
@@ -12,6 +12,7 @@ import { connectBoundedCronosProviders } from "./cronos-source.js";
 import { connectXitcoinClients, decodeXitcoinOutboundBlock, decodeXitcoinOutboundTransaction } from "./network.js";
 import { TESTNET_ROUTE_ID } from "./preflight.js";
 import { XITCOIN_TESTNET_ROUTE_ID, normalizeBytes32, validateRouteId } from "./protocol.js";
+import { verifyPinnedRelease } from "./release.js";
 import { RelayStore } from "./store.js";
 import { CronosFinalizedWatcher, XitcoinFinalizedWatcher } from "./watchers.js";
 
@@ -95,13 +96,15 @@ export function validateCoordinatorConfig(input) {
   });
 }
 
-export function verifyCoordinatorRelease(config, modulePath) {
+// The running coordinator must be the pinned release: resolved path, root
+// ownership, mode and trusted parents (release.js, as the submitter).
+export async function verifyCoordinatorRelease(config, modulePath, options = {}) {
   const manifest = validateCoordinatorConfig(config);
-  const directoryCommit = basename(dirname(dirname(absolute(modulePath, "coordinator module path"))));
-  if (!RELEASE.test(directoryCommit) || directoryCommit !== manifest.releaseCommit) {
+  try {
+    return await verifyPinnedRelease({ releaseCommit: manifest.releaseCommit, modulePath, script: "coordinator-cli.js", ...options });
+  } catch {
     throw new Error("coordinator release does not match its pinned manifest");
   }
-  return manifest.releaseCommit;
 }
 
 export async function loadCoordinatorConfig(path, { open = openDefault, expectedOwnerUid = 0 } = {}) {

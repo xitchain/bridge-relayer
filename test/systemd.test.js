@@ -49,3 +49,19 @@ test("Xitcoin testnet submitter template is hardened, credentialed and never res
   assert.doesNotMatch(body, /PRIVATE_KEY|MNEMONIC|--password/i);
   assert.doesNotMatch(body, /start cronos|submitter-cronos/);
 });
+
+test("signer and coordinator never dump core and run under the system-service call filter", async () => {
+  for (const unit of ["xitcoin-bridge-signer@.service", "xitcoin-bridge-coordinator.service"]) {
+    const body = await readFile(new URL(`../ops/systemd/${unit}`, import.meta.url), "utf8");
+    for (const line of ["LimitCORE=0", "SystemCallFilter=@system-service", "SystemCallErrorNumber=EPERM", "SystemCallArchitectures=native",
+      "NoNewPrivileges=true", "ProtectSystem=strict", "MemoryDenyWriteExecute=true", "CapabilityBoundingSet="]) {
+      assert.match(body, new RegExp(`^${line}$`, "m"), `${unit}: ${line}`);
+    }
+  }
+});
+
+test("the reconciler cannot write the coordinator's store", async () => {
+  const body = await readFile(new URL("../ops/systemd/xitcoin-bridge-reconciler.service", import.meta.url), "utf8");
+  assert.match(body, /^ReadWritePaths=\/var\/lib\/xitcoin-bridge\/reconciler$/m);
+  assert.doesNotMatch(body, /^ReadWritePaths=.*coordinator/m);
+});

@@ -8,6 +8,7 @@ Type=simple
 User=xitcoin-bridge-signer-%i
 Group=xitcoin-bridge-signer-%i
 UMask=0077
+LimitCORE=0
 WorkingDirectory=/opt/xitcoin-bridge-relayer/current
 ExecStart=/opt/xitcoin-bridge-node/24.19.0/bin/node --jitless /opt/xitcoin-bridge-relayer/current/src/signer-cli.js /etc/xitcoin-bridge/signer-%i.json
 LoadCredentialEncrypted=keystore-password:/etc/credstore.encrypted/xitcoin-bridge-signer-%i-keystore-password
@@ -38,6 +39,10 @@ CapabilityBoundingSet=
 AmbientCapabilities=
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 SystemCallArchitectures=native
+# Only the system-service call set; anything else fails with EPERM (libuv
+# then falls back, for example from io_uring) instead of killing the service.
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
 ReadWritePaths=/var/lib/xitcoin-bridge/signer-%i-journal
 
 [Install]

@@ -8,6 +8,7 @@ Type=simple
 User=xitcoin-bridge-coordinator
 Group=xitcoin-bridge-coordinator
 UMask=0077
+LimitCORE=0
 WorkingDirectory=/opt/xitcoin-bridge-relayer/current
 ExecStart=/opt/xitcoin-bridge-node/24.19.0/bin/node --jitless /opt/xitcoin-bridge-relayer/current/src/coordinator-cli.js /etc/xitcoin-bridge/coordinator.json
 LoadCredentialEncrypted=signer-1-transport-token:/etc/credstore.encrypted/xitcoin-bridge-coordinator-signer-1-transport-token
@@ -38,6 +39,10 @@ CapabilityBoundingSet=
 AmbientCapabilities=
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 SystemCallArchitectures=native
+# Only the system-service call set; anything else fails with EPERM (libuv
+# then falls back, for example from io_uring) instead of killing the service.
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
 ReadWritePaths=/var/lib/xitcoin-bridge/coordinator
 
 [Install]

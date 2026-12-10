@@ -28,10 +28,20 @@ test("accepts only a pinned approval-only coordinator manifest", () => {
   assert.throws(() => validateCoordinatorConfig(manifest({ xitcoin: { ...withoutRest, restUrls: [...restUrls, "https://third.example"] } })), /pair/);
 });
 
-test("binds the coordinator manifest to its immutable release directory", () => {
-  assert.equal(verifyCoordinatorRelease(manifest(), `/opt/xitcoin-bridge-relayer/${"a".repeat(40)}/src/coordinator-cli.js`), "a".repeat(40));
-  assert.throws(() => verifyCoordinatorRelease(manifest(), `/opt/xitcoin-bridge-relayer/${"b".repeat(40)}/src/coordinator-cli.js`), /does not match/);
-  assert.throws(() => verifyCoordinatorRelease(manifest(), "/opt/xitcoin-bridge-relayer/current/src/coordinator-cli.js"), /does not match/);
+test("binds the coordinator to its pinned, root-owned release like the submitter", async () => {
+  const pinned = `/opt/xitcoin-bridge-relayer/${"a".repeat(40)}/src/coordinator-cli.js`;
+  const metadata = (overrides = {}) => ({ uid: 0, mode: 0o100644, isFile: () => true, isDirectory: () => true, ...overrides });
+  const trusted = { resolve: async (path) => path.replace("/current/", `/${"a".repeat(40)}/`), stat: async () => metadata() };
+  assert.equal(await verifyCoordinatorRelease(manifest(), pinned, trusted), "a".repeat(40));
+  // `current` is resolved to the pinned directory.
+  assert.equal(await verifyCoordinatorRelease(manifest(), "/opt/xitcoin-bridge-relayer/current/src/coordinator-cli.js", trusted), "a".repeat(40));
+  await assert.rejects(verifyCoordinatorRelease(manifest(), `/opt/xitcoin-bridge-relayer/${"b".repeat(40)}/src/coordinator-cli.js`, trusted), /does not match/);
+  await assert.rejects(verifyCoordinatorRelease(manifest(), `/tmp/${"a".repeat(40)}/src/coordinator-cli.js`, trusted), /does not match/);
+  for (const [path, bad] of [[pinned, metadata({ uid: 1000 })], [pinned, metadata({ mode: 0o100664 })], ["/opt", metadata({ mode: 0o40777 })],
+    [pinned, metadata({ isFile: () => false })]]) {
+    await assert.rejects(verifyCoordinatorRelease(manifest(), pinned, { resolve: async (x) => x,
+      stat: async (target) => (target === path ? bad : metadata()) }), /does not match/, `${path}`);
+  }
 });
 
 test("composes watchers, authenticated signers and an approval-only cycle", async () => {

@@ -92,6 +92,13 @@ Operators must never delete a pending database merely to clear an error.
   the Cronos chain ID, the destination Xitcoin chain ID, vault, maximum amount
   and maximum deadline window on every signer. Set the maximum amount no higher
   than the chain route's `max_transfer_amount` and the vault's release limit.
+- Pin every signer's release with `releaseCommit` (40 lower-case hex) in its
+  configuration, as the coordinator and the submitters do: at start the
+  signer resolves its own module path (through `current`) and runs only from
+  `/opt/xitcoin-bridge-relayer/<releaseCommit>/src/signer-cli.js`, a
+  root-owned file that neither group nor others may write, under root-owned
+  parents with the same rule. The coordinator applies the same checks to
+  `coordinator-cli.js`. Configure `cronos.confirmations` of at least `2`.
 - Give every signer a durable approval journal (`journalPath`, an absolute path
   in a directory writable only by that signer, for example
   `/var/lib/xitcoin-bridge/signer-1-journal/approvals.sqlite`; the systemd
