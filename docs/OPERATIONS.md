@@ -164,20 +164,39 @@ the chain limits), but a deposit that is already locked follows this procedure:
    depositId)`, which cannot collide with a chain burn request ID. The signer
    service cannot produce this signature (it only signs releases backed by a
    finalized Xitcoin burn), so the refund is a manual, reviewed signing step
-   outside the service. The coordinator row must be `failed` (a deposit the
-   signers' policy refuses already is); once the refund transaction is final,
-   record it as the coordinator's identity:
+   outside the service. Once the refund transaction is final, record it as
+   the coordinator's identity (`npm run coordinator:store --`, which reads
+   the store path from the coordinator's own configuration):
 
    ```sh
-   npm run coordinator:refund -- --store /var/lib/xitcoin-bridge/coordinator/relay.sqlite \
+   # A failed row (a deposit the signers' policy refused):
+   npm run coordinator:store -- record-refund --config /etc/xitcoin-bridge/coordinator.json \
      --source-chain cronos --source-ref 0x<depositId> --refund-tx 0x<release transaction>
+   # An approved or submitted row that can never mint (its submitter rejected
+   # it, for example an invalid recipient):
+   npm run coordinator:store -- record-refund --config /etc/xitcoin-bridge/coordinator.json \
+     --source-chain cronos --source-ref 0x<depositId> --refund-tx 0x<release transaction> \
+     --unmintable --signer-journals-closed
    ```
 
-   Until then the reconciler counts the deposit as owed (`refundPending`), so
-   a refund executed but not recorded shows as a deficit. Failed rows from
-   before this release that were already refunded need the same record.
-   A submitter `rejected` row (an invalid recipient) is handled the same way:
-   it is never re-issued and nothing automates the refund.
+   `--unmintable` is accepted only when the row is still exactly its
+   persisted approval (no re-issue requested), that approval's deadline has
+   passed, and the Xitcoin origins show at a committed height that its
+   attestation was never used (the re-issue retirement check). The row then
+   becomes `failed` with the refund in one write. `--signer-journals-closed`
+   is the operator's statement that step 1 was done on every signer: without
+   it no new approval could be refused. One refund transaction can be
+   recorded for one transfer only.
+
+   Until a refund is recorded the reconciler counts a refused deposit as owed
+   (`refundPending`), so a refund executed but not recorded shows as a
+   deficit. Failed rows from before refusal codes are neither counted nor
+   ignored silently: the reconciler raises a `reconciliation_failed_unreviewed`
+   warning every round (count and amount) until each is handled. List them
+   with `npm run coordinator:store -- list-failed --config …` (status
+   `refunded`, `owed` or `unreviewed`); record the refund of one already
+   refunded, or mark one still owed with `review-failed --config …
+   --source-chain … --source-ref …` (then counted as `refundPending`).
 
 Outbound burns to the zero or `0x…dEaD` address are rejected by the chain
 before burning, because the vault refuses to release to them.

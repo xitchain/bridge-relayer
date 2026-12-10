@@ -79,21 +79,42 @@ export function inFlightFromStore(store, { cronosHeight = null } = {}) {
   let lockedNotMinted = 0n;
   let burnedNotReleased = 0n;
   let refundPending = 0n;
+  let unreviewedFailed = 0n;
+  let unreviewedFailedCount = 0;
   const columns = new Set(store.database.prepare("PRAGMA table_info(transfers)").all().map((column) => column.name));
   const refund = columns.has("refund_ref") ? "refund_ref" : "NULL";
+  const review = columns.has("refund_review") ? "refund_review" : "NULL";
   const rows = store.database.prepare(
-    `SELECT source_chain, state, block_height, payload, ${refund} AS refund_ref FROM transfers WHERE state NOT IN ('completed', 'reorged')`,
+    `SELECT source_chain, state, block_height, payload, error, ${refund} AS refund_ref, ${review} AS refund_review
+     FROM transfers WHERE state NOT IN ('completed', 'reorged')`,
   ).all();
   for (const row of rows) {
     const value = amount(JSON.parse(row.payload).amount, "stored transfer amount");
     if (!["cronos", "xitcoin"].includes(row.source_chain)) throw new Error("unknown source chain in store");
     if (row.source_chain === "cronos" && cronosHeight !== null && row.block_height > cronosHeight) continue;
-    if (row.state === "failed") { if (row.refund_ref === null) refundPending += value; continue; }
+    if (row.state === "failed") {
+      if (row.refund_ref !== null) continue;
+      // Owed: refused by the signers' policy (coordinator), or reviewed as
+      // owed by an operator. A failed row from before refusal codes is
+      // reported as unreviewed (a warning every round) until an operator
+      // records its refund or reviews it as owed.
+      if (row.refund_review === "owed" || refusedCode(row.error)) refundPending += value;
+      else { unreviewedFailed += value; unreviewedFailedCount += 1; }
+      continue;
+    }
     if (row.source_chain === "cronos") lockedNotMinted += value;
     else burnedNotReleased += value;
   }
   const checkpoint = store.database.prepare("SELECT block_height FROM checkpoints WHERE source_chain = 'cronos'").get();
-  return Object.freeze({ lockedNotMinted, burnedNotReleased, refundPending, cronosCheckpoint: checkpoint ? checkpoint.block_height : null });
+  return Object.freeze({ lockedNotMinted, burnedNotReleased, refundPending, unreviewedFailed, unreviewedFailedCount,
+    cronosCheckpoint: checkpoint ? checkpoint.block_height : null });
+}
+
+function refusedCode(error) {
+  try {
+    const value = JSON.parse(String(error ?? ""));
+    return value && typeof value === "object" && typeof value.refused === "string";
+  } catch { return false; }
 }
 
 export function reconcile({ vaultLocked, chainOutstanding, lockedNotMinted, burnedNotReleased, refundPending = 0n,
@@ -174,6 +195,7 @@ export class Reconciler {
 
   async runOnce({ nowUnix = Math.floor(Date.now() / 1000) } = {}) {
     let report;
+    let unreviewed = null;
     try {
       const [vault, chain] = await Promise.all([this.source.vaultLocked(), this.source.chainOutstanding()]);
       const pending = await this.source.inFlight({ cronosHeight: vault.height });
@@ -183,7 +205,11 @@ export class Reconciler {
         refundPending: pending.refundPending ?? 0n, unscannedDeposits: pending.unscannedDeposits ?? 0n,
         tolerance: this.tolerance,
       });
+      unreviewed = Number(pending.unreviewedFailedCount ?? 0) > 0
+        ? Object.freeze({ count: Number(pending.unreviewedFailedCount), amount: amount(pending.unreviewedFailed ?? 0n, "unreviewed failed amount").toString() })
+        : null;
       report = Object.freeze({ ...report, cronosHeight: vault.height, xitcoinHeight: chain.height,
+        ...(unreviewed ? { unreviewedFailed: unreviewed } : {}),
         ...(chain.dailyUsage ? { xitcoinDailyUsage: dailyUsage(chain.dailyUsage) } : {}), checkedAt: nowUnix });
     } catch (error) {
       // An unreadable chain is not evidence of a mismatch, but it is not
@@ -202,6 +228,10 @@ export class Reconciler {
     }
 
     this.unreadableRounds = 0;
+    // Failed transfers from before refusal codes are not counted as owed
+    // until an operator reviews them, but never silently: a warning each
+    // round (OPERATIONS.md, `relay-store-cli list-failed`).
+    if (unreviewed) await this.alert(Object.freeze({ severity: "warning", kind: "reconciliation_failed_unreviewed", ...unreviewed, checkedAt: nowUnix }));
     // A deficit count resets only after `confirmations` healthy rounds in a
     // row: a deficit that comes and goes still reaches the pause request.
     if (report.status !== "deficit") {

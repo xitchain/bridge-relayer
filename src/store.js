@@ -153,6 +153,10 @@ export class RelayStore {
     // or destination transaction that returned the funds. Until it is set, the
     // reconciler counts a failed transfer as owed (refund pending).
     if (!columns.has("refund_ref")) this.database.exec("ALTER TABLE transfers ADD COLUMN refund_ref TEXT");
+    // Operator review of a failed transfer that predates refusal codes: "owed"
+    // (counted as refund pending). Without it, and without a refund, such a
+    // row is reported as unreviewed by the reconciler.
+    if (!columns.has("refund_review")) this.database.exec("ALTER TABLE transfers ADD COLUMN refund_review TEXT");
     // One refund transaction settles one transfer, never two.
     this.database.exec("CREATE UNIQUE INDEX IF NOT EXISTS transfers_refund_ref ON transfers(refund_ref) WHERE refund_ref IS NOT NULL");
     // Every approval request that was replaced by a re-issue, with its
@@ -315,6 +319,51 @@ export class RelayStore {
     }
     if (result.changes !== 1) throw new Error("only a failed transfer without another refund may record a refund");
     return this.get(sourceChain, sourceRef);
+  }
+
+  // Records the refund of an approved or submitted Cronos deposit that can
+  // never mint (for example one its destination submitter rejected): the row
+  // becomes `failed` with the refund in one conditional write, only if it is
+  // still exactly the reviewed approval (same digest, no re-issue requested).
+  // The caller must first have proved the approval dead and unused on the
+  // destination, after every signer journal closed the deposit.
+  refundUnmintable(sourceChain, sourceRef, { refundRef, digest, reason }) {
+    const reference = String(refundRef ?? "").toLowerCase();
+    const expected = String(digest ?? "").toLowerCase();
+    if (sourceChain !== "cronos") throw new Error("only an inbound deposit can be refunded as unmintable");
+    if (!/^0x[0-9a-f]{64}$/.test(reference) || !/^0x[0-9a-f]{64}$/.test(expected)) throw new Error("refund reference and digest must contain 32 bytes");
+    if (typeof reason !== "string" || !/^[a-z][a-z0-9_]{0,63}$/.test(reason)) throw new Error("invalid refund reason");
+    let result;
+    try {
+      result = this.database.prepare(`
+        UPDATE transfers SET state = 'failed', error = ?, refund_ref = ?, updated_at = ?
+        WHERE source_chain = 'cronos' AND source_ref = ? AND state IN ('approved', 'submitted') AND refund_ref IS NULL
+          AND reissue_requested IS NULL AND json_extract(approval_request, '$.digest') = ?
+      `).run(JSON.stringify({ refunded: reason }), reference, Math.floor(Date.now() / 1000), sourceRef.toLowerCase(), expected);
+    } catch (error) {
+      if (/UNIQUE/.test(String(error?.message))) throw new Error("this refund transaction is already recorded for another transfer");
+      throw error;
+    }
+    if (result.changes !== 1) throw new Error("transfer is not an approved deposit awaiting this refund");
+    return this.get(sourceChain, sourceRef);
+  }
+
+  // Operator review of a failed transfer without a refusal code: it is owed
+  // (counted as refund pending until its refund is recorded).
+  reviewFailedAsOwed(sourceChain, sourceRef) {
+    const result = this.database.prepare(`
+      UPDATE transfers SET refund_review = 'owed', updated_at = ?
+      WHERE source_chain = ? AND source_ref = ? AND state = 'failed' AND refund_ref IS NULL
+    `).run(Math.floor(Date.now() / 1000), sourceChain, sourceRef.toLowerCase());
+    if (result.changes !== 1) throw new Error("only a failed transfer without a refund can be reviewed as owed");
+    return this.get(sourceChain, sourceRef);
+  }
+
+  // Failed transfers with their refund state, for the operator's check.
+  failedTransfers({ limit = 1_000 } = {}) {
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 10_000) throw new Error("invalid limit");
+    return this.database.prepare(`SELECT source_chain, source_ref, block_height, payload, error, refund_ref, refund_review, updated_at
+      FROM transfers WHERE state = 'failed' ORDER BY updated_at, source_chain, source_ref LIMIT ?`).all(limit);
   }
 
   persistApprovalRequest(sourceChain, sourceRef, request) {

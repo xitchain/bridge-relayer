@@ -75,14 +75,20 @@ test("decodes the chain outstanding store value and sums in-flight transfers fro
   store.observe({ sourceChain: "xitcoin", sourceRef: `0x${"cc".repeat(32)}`, routeId: "r", blockHeight: 1, blockHash, payload: { amount: "3" } });
   store.observe({ sourceChain: "cronos", sourceRef: "dd".repeat(32), routeId: "r", blockHeight: 1, blockHash, payload: { amount: "100" } });
   store.transition("cronos", "dd".repeat(32), "reorged");
-  // The failed deposit is owed until its refund is recorded.
-  assert.deepEqual(inFlightFromStore(store), { lockedNotMinted: 7n, burnedNotReleased: 3n, refundPending: 5n, cronosCheckpoint: null });
+  // A failed row without a refusal code (from before them) is unreviewed:
+  // reported, not counted, until an operator reviews it as owed or records
+  // its refund.
+  const base = { lockedNotMinted: 7n, burnedNotReleased: 3n, cronosCheckpoint: null };
+  assert.deepEqual(inFlightFromStore(store), { ...base, refundPending: 0n, unreviewedFailed: 5n, unreviewedFailedCount: 1 });
+  store.reviewFailedAsOwed("cronos", "bb".repeat(32));
+  assert.deepEqual(inFlightFromStore(store), { ...base, refundPending: 5n, unreviewedFailed: 0n, unreviewedFailedCount: 0 });
   store.recordRefund("cronos", "bb".repeat(32), `0x${"ee".repeat(32)}`);
-  assert.deepEqual(inFlightFromStore(store), { lockedNotMinted: 7n, burnedNotReleased: 3n, refundPending: 0n, cronosCheckpoint: null });
+  assert.deepEqual(inFlightFromStore(store), { ...base, refundPending: 0n, unreviewedFailed: 0n, unreviewedFailedCount: 0 });
+  assert.throws(() => store.reviewFailedAsOwed("cronos", "bb".repeat(32)), /without a refund/);
   // A deposit above the Cronos height read is not in that vault balance yet.
   store.observe({ sourceChain: "cronos", sourceRef: "ef".repeat(32), routeId: "r", blockHeight: 9, blockHash, payload: { amount: "40" } });
   store.advanceCheckpoint("cronos", 9, blockHash);
-  assert.deepEqual(inFlightFromStore(store, { cronosHeight: 8 }), { lockedNotMinted: 7n, burnedNotReleased: 3n, refundPending: 0n, cronosCheckpoint: 9 });
+  assert.deepEqual(inFlightFromStore(store, { cronosHeight: 8 }), { ...base, refundPending: 0n, unreviewedFailed: 0n, unreviewedFailedCount: 0, cronosCheckpoint: 9 });
   assert.equal(inFlightFromStore(store, { cronosHeight: 9 }).lockedNotMinted, 47n);
   store.close();
 });
@@ -258,20 +264,107 @@ test("the operator records a reviewed refund on a failed transfer only", async (
   const dir = await mkdtemp(join(tmpdir(), "xitcoin-relay-store-cli-"));
   const path = join(dir, "relay.sqlite");
   const output = [];
-  const io = { stdout: { write: (text) => output.push(text) }, stderr: { write: (text) => output.push(text) } };
+  const io = { stdout: { write: (text) => output.push(text) }, stderr: { write: (text) => output.push(text) },
+    loadConfig: async (file) => { if (file !== "/etc/xitcoin-bridge/coordinator.json") throw new Error("config"); return { statePath: path }; } };
+  const run = (args) => runRelayStoreCli(args, io);
   try {
     const store = new RelayStore(path);
     const ref = "ab".repeat(32);
     store.observe({ sourceChain: "cronos", sourceRef: ref, routeId: "r", blockHeight: 1, blockHash: `0x${"11".repeat(32)}`, payload: { amount: "5" } });
     store.transition("cronos", ref, "finalized");
-    const args = ["record-refund", "--store", path, "--source-chain", "cronos", "--source-ref", `0x${ref}`, "--refund-tx", `0x${"cd".repeat(32)}`];
-    assert.equal(runRelayStoreCli(args, io), 1);
+    const target = ["--config", "/etc/xitcoin-bridge/coordinator.json", "--source-chain", "cronos", "--source-ref", `0x${ref}`];
+    const args = ["record-refund", ...target, "--refund-tx", `0x${"cd".repeat(32)}`];
+    assert.equal(await run(args), 1);
     store.refuseTransfer("cronos", ref, { code: "amount_out_of_policy" });
-    assert.equal(runRelayStoreCli(args, io), 0);
+    output.length = 0;
+    assert.equal(await run(["list-failed", "--config", "/etc/xitcoin-bridge/coordinator.json"]), 0);
+    assert.equal(JSON.parse(output[0]).status, "owed");
+    assert.equal(await run(args), 0);
     assert.deepEqual(JSON.parse(output.at(-1)), { sourceChain: "cronos", sourceRef: ref, state: "failed",
-      error: JSON.stringify({ refused: "amount_out_of_policy" }), refundRef: `0x${"cd".repeat(32)}` });
+      error: JSON.stringify({ refused: "amount_out_of_policy" }), refundRef: `0x${"cd".repeat(32)}`, refundReview: null });
     assert.equal(inFlightFromStore(store).refundPending, 0n);
-    assert.equal(runRelayStoreCli(["record-refund", "--store", "relative.sqlite", ...args.slice(3)], io), 1);
+    assert.equal(await run(["record-refund", "--store", path, ...args.slice(3)]), 1);
+    assert.equal(await run(["record-refund", "--config", "relative.json", ...args.slice(3)]), 1);
+    store.close();
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+// Review regression: a failed row from before refusal codes is not counted as
+// owed silently; it stays a warning until an operator reviews it.
+test("failed transfers from before refusal codes are listed and warned about until reviewed", async () => {
+  const { mkdtemp, rm } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { runRelayStoreCli } = await import("../src/relay-store-cli.js");
+  const { createChainReconciliationSource } = await import("../src/reconciler-sources.js");
+  const dir = await mkdtemp(join(tmpdir(), "xitcoin-relay-store-review-"));
+  const path = join(dir, "relay.sqlite");
+  const output = [];
+  const io = { stdout: { write: (text) => output.push(text) }, stderr: { write: () => {} }, loadConfig: async () => ({ statePath: path }) };
+  try {
+    const store = new RelayStore(path);
+    const ref = "ef".repeat(32);
+    store.observe({ sourceChain: "cronos", sourceRef: ref, routeId: "r", blockHeight: 1, blockHash: `0x${"11".repeat(32)}`, payload: { amount: "4" } });
+    store.transition("cronos", ref, "finalized");
+    store.transition("cronos", ref, "failed", { error: "legacy failure" });
+    const alerts = [];
+    const source = createChainReconciliationSource({ store,
+      cronos: { async vaultLocked() { return { amount: 4n, height: 1 }; } }, xitcoin: { async chainOutstanding() { return { amount: 0n, height: 1 }; } } });
+    const reconciler = new Reconciler({ source, alert: async (event) => { alerts.push(event); } });
+    await reconciler.runOnce();
+    // Not counted as owed (a surplus until reviewed), never silent.
+    assert.deepEqual(alerts.map((event) => [event.kind, event.severity, event.count, event.amount]),
+      [["reconciliation_failed_unreviewed", "warning", 1, "4"], ["reconciliation_surplus", "warning", undefined, undefined]]);
+    assert.equal(await runRelayStoreCli(["list-failed", "--config", "/c.json"], io), 0);
+    assert.equal(JSON.parse(output.at(-1)).status, "unreviewed");
+    assert.equal(await runRelayStoreCli(["review-failed", "--config", "/c.json", "--source-chain", "cronos", "--source-ref", ref], io), 0);
+    alerts.length = 0;
+    const report = await reconciler.runOnce();
+    assert.deepEqual([report.status, report.refundPending, alerts.length], ["ok", "4", 0]);
+    store.close();
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+// Review regression: a deposit its submitter rejected stays approved or
+// submitted; its refund could not be recorded and the deficit was permanent.
+test("the refund of an approved deposit is recorded only once its approval is proven dead and unused", async () => {
+  const { mkdtemp, rm } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { runRelayStoreCli } = await import("../src/relay-store-cli.js");
+  const { approvedTransfer } = await import("./fixtures/durable-adapter.js");
+  const dir = await mkdtemp(join(tmpdir(), "xitcoin-relay-store-unmintable-"));
+  const path = join(dir, "relay.sqlite");
+  const output = [];
+  let evidence = { retired: true, destination: "xitcoin", height: 9, blockTime: 1_000_100 };
+  const verified = [];
+  const io = { stdout: { write: (text) => output.push(text) }, stderr: { write: () => {} }, loadConfig: async () => ({ statePath: path }),
+    nowUnix: () => 1_000_200,
+    makeVerifier: () => async (input) => { verified.push(input.previousDeadlineUnix); if (!evidence) throw new Error("transfer_processed"); return evidence; } };
+  try {
+    const store = new RelayStore(path);
+    const item = approvedTransfer(store, "xitcoin", 3, { deadlineUnix: 1_000_000 });
+    const target = ["--config", "/c.json", "--source-chain", "cronos", "--source-ref", item.sourceRef];
+    const unmintable = ["record-refund", ...target, "--refund-tx", `0x${"9a".repeat(32)}`, "--unmintable", "--signer-journals-closed"];
+    // Without the explicit statement, or without --unmintable, refused.
+    assert.equal(await runRelayStoreCli(unmintable.slice(0, -1), io), 1);
+    assert.equal(await runRelayStoreCli(unmintable.slice(0, -2), io), 1);
+    // The destination shows the approval used: refused.
+    evidence = null;
+    assert.equal(await runRelayStoreCli(unmintable, io), 1);
+    assert.equal(store.get("cronos", item.sourceRef).state, "approved");
+    evidence = { retired: true, destination: "xitcoin", height: 9, blockTime: 1_000_100 };
+    assert.equal(await runRelayStoreCli(unmintable, io), 0);
+    assert.deepEqual(verified, [1_000_000, 1_000_000]);
+    const row = store.get("cronos", item.sourceRef);
+    assert.deepEqual([row.state, row.refund_ref, row.error], ["failed", `0x${"9a".repeat(32)}`, JSON.stringify({ refunded: "not_mintable" })]);
+    assert.equal(inFlightFromStore(store).lockedNotMinted, 0n);
+    // Not again, and never for an approval still within its deadline.
+    assert.equal(await runRelayStoreCli(unmintable, io), 1);
+    const fresh = approvedTransfer(store, "xitcoin", 4, { deadlineUnix: 2_000_000_000 });
+    assert.equal(await runRelayStoreCli(["record-refund", "--config", "/c.json", "--source-chain", "cronos", "--source-ref", fresh.sourceRef,
+      "--refund-tx", `0x${"9b".repeat(32)}`, "--unmintable", "--signer-journals-closed"], io), 1);
+    assert.throws(() => store.refundUnmintable("cronos", fresh.sourceRef, { refundRef: `0x${"9b".repeat(32)}`, digest: `0x${"00".repeat(32)}`, reason: "not_mintable" }), /awaiting this refund/);
     store.close();
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
