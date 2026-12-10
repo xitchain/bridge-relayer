@@ -130,3 +130,29 @@ test("read failures map to alert kinds and severities and never touch the defici
   assert.equal(reconciler.consecutiveDeficits, 2);
   assert.ok(!alerts.some((event) => event.kind === "pause_request_dry_run"));
 });
+
+test("a vault deficit raises a critical alert and a guardian pause request", async () => {
+  const alerts = [];
+  const requests = [];
+  const reconciler = new Reconciler({
+    source: source([{ locked: 90n, outstanding: 100n }]),
+    alert: async (event) => { alerts.push(event); }, requestPause: async (request) => { requests.push(request); },
+    mode: "request_pause", confirmations: 1,
+  });
+  const report = await reconciler.runOnce({ nowUnix: 7 });
+  assert.equal(report.status, "deficit");
+  assert.equal(report.difference, "-10");
+  const deficit = alerts.find((event) => event.kind === "reconciliation_deficit");
+  assert.ok(deficit);
+  assert.equal(deficit.severity, "critical");
+  assert.equal(deficit.report.vaultLocked, "90");
+  assert.equal(deficit.report.chainOutstanding, "100");
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].action, "guardian_pause");
+  assert.equal(requests[0].reason, "reconciliation_deficit");
+  const paused = alerts.find((event) => event.kind === "pause_requested");
+  assert.ok(paused);
+  assert.equal(paused.severity, "critical");
+  assert.equal(paused.request.action, "guardian_pause");
+  assert.ok(alerts.every((event) => event.severity === "critical"));
+});
