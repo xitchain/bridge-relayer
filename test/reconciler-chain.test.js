@@ -229,7 +229,9 @@ test("the dry-run reconciler on both chains reports balance, surplus and deficit
     assert.equal(surplus.status, "surplus");
     assert.equal(surplus.difference, deposited.toString());
     assert.deepEqual(alerts.map((event) => [event.severity, event.kind]), [["warning", "reconciliation_surplus"]]);
-    store.observe({ sourceChain: "cronos", sourceRef: `0x${"d1".repeat(32)}`, routeId: TESTNET_ROUTE_ID, blockHeight: 10,
+    // In flight at a height the vault reading covers (a row above the height
+    // read is not yet in that reading and is not counted).
+    store.observe({ sourceChain: "cronos", sourceRef: `0x${"d1".repeat(32)}`, routeId: TESTNET_ROUTE_ID, blockHeight: surplus.cronosHeight,
       blockHash: `0x${"11".repeat(32)}`, transactionHash: `0x${"22".repeat(32)}`, logIndex: 0,
       payload: { depositId: `0x${"d1".repeat(32)}`, amount: deposited.toString() } });
     assert.equal((await reconciler.runOnce({ nowUnix: 3 })).status, "ok");

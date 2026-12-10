@@ -425,17 +425,17 @@ test("an approval too close to its deadline is handed back, re-issued only after
     routeId: XITCOIN_TESTNET_ROUTE_ID, cronosRouteId: TESTNET_ROUTE_ID, cronosChainId: 338, cronosVault: bridge.vault,
     xitcoinChainId: CHAIN_ID, deadlineUnix });
   const coordinator = () => returnExpiredApprovals({ store, build, nowUnix: now, windowSeconds: 1_800, verifyRetired: signerSet.verifyRetirement });
-  assert.deepEqual(await coordinator(), { returned: 0, processedElsewhere: 0, waiting: ["deadline_not_passed"] });
+  assert.deepEqual(await coordinator(), { returned: 0, processedElsewhere: 0, waiting: ["deadline_not_passed"], failed: [] });
   // Until a block that every origin has committed is past the deadline, the
   // proof keeps waiting; then the transfer is returned.
   let result;
   for (let i = 0; i < 600; i++) {
     result = await coordinator();
     if (result.returned) break;
-    assert.deepEqual(result, { returned: 0, processedElsewhere: 0, waiting: ["deadline_not_passed"] });
+    assert.deepEqual(result, { returned: 0, processedElsewhere: 0, waiting: ["deadline_not_passed"], failed: [] });
     await sleep(100);
   }
-  assert.deepEqual(result, { returned: 1, processedElsewhere: 0, waiting: [] });
+  assert.deepEqual(result, { returned: 1, processedElsewhere: 0, waiting: [], failed: [] });
   assert.equal(facts.relay().state, "finalized");
   // Signers sign the explicit re-issue only after their own check on the chain.
   const request = store.approvalRequest("cronos", records[0].sourceRef);
@@ -467,7 +467,7 @@ test("a given-up approval used by leaked signatures before its deadline complete
   const coordinator = () => returnExpiredApprovals({ store, build, nowUnix: now, windowSeconds: 1_800, verifyRetired: signerSet.verifyRetirement });
   // The proof reads one block below the tip: wait for the processing block to be under it.
   await node.blocks(2);
-  assert.deepEqual(await coordinator(), { returned: 0, processedElsewhere: 1, waiting: ["transfer_processed"] });
+  assert.deepEqual(await coordinator(), { returned: 0, processedElsewhere: 1, waiting: ["transfer_processed"], failed: [] });
   // The submitter completes it from the verified processing record of that transaction.
   await completes(rt, facts);
   const relay = facts.relay();
@@ -477,7 +477,7 @@ test("a given-up approval used by leaked signatures before its deadline complete
   assert.equal(await facts.sequence(), 0); // the submitter never signed or sent anything
   assert.equal(await facts.balance(), AMOUNT);
   assert.equal((await rt.runOnce()).action, "idle");
-  assert.deepEqual(await coordinator(), { returned: 0, processedElsewhere: 0, waiting: [] });
+  assert.deepEqual(await coordinator(), { returned: 0, processedElsewhere: 0, waiting: [], failed: [] });
 }, { deadlineOffset: 28 }));
 
 test("signed bytes first sent after the deadline end expired and the next transfer proceeds", options, () => scenario(async ({ runtime, facts, manifest, paths, records, approve, requests }) => {
