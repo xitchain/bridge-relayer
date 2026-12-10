@@ -64,18 +64,24 @@ test("connects only independent Cronos providers on the pinned chain", async () 
     chainId: 25,
     providerFactory(url) {
       created.push(url);
-      return { async getNetwork() { return { chainId: 25n }; } };
+      return { async send(method) { assert.equal(method, "eth_chainId"); return "0x19"; } };
     },
   });
   assert.equal(providers.length, 2);
   assert.equal(created.length, 2);
   await assert.rejects(() => connectCronosProviders({
     urls: ["https://rpc-a.example.test/one", "https://rpc-a.example.test/two"],
-    providerFactory() { return { async getNetwork() { return { chainId: 25n }; } }; },
+    providerFactory() { return { async send() { return "0x19"; } }; },
   }), /independent origins/);
   await assert.rejects(() => connectCronosProviders({
     urls: ["https://rpc-a.example.test", "https://rpc-b.example.test"],
-    providerFactory() { return { async getNetwork() { return { chainId: 1n }; } }; },
+    providerFactory() { return { async send() { return "0x1"; } }; },
+  }), /unexpected Cronos chain ID/);
+  // One origin on another chain is enough to refuse.
+  let call = 0;
+  await assert.rejects(() => connectCronosProviders({
+    urls: ["https://rpc-a.example.test", "https://rpc-b.example.test"], chainId: 338,
+    providerFactory() { const answer = call++ === 0 ? "0x152" : "0x19"; return { async send() { return answer; } }; },
   }), /unexpected Cronos chain ID/);
 });
 
@@ -254,4 +260,86 @@ test("CometBFT client passes its skipped-event handler to the canonical decoders
   await client.outboundTransfer(txHash, 0);
   assert.deepEqual(seen, [onSkip, onSkip]);
   assert.throws(() => new CometBftHttpClient({ url: "https://x.example", chainId: "c", decodeBlock: decode, decodeTransaction: decode, onSkip: 1 }));
+});
+
+async function localServer(handler) {
+  const { createServer } = await import("node:http");
+  const server = createServer(handler);
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  return { server, url: `http://127.0.0.1:${server.address().port}`, other: `http://localhost:${server.address().port}` };
+}
+
+// Audit regression: with staticNetwork the chain check never queried the
+// origins, so chain-25 origins were accepted for chain 338.
+test("ethers providers ask every origin for its chain ID over the bounded transport", async () => {
+  const methods = [];
+  const { server, url, other } = await localServer((request, response) => {
+    let body = "";
+    request.on("data", (chunk) => { body += chunk; });
+    request.on("end", () => { const call = JSON.parse(body); methods.push([call.method, request.headers["accept-encoding"]]);
+      response.end(JSON.stringify({ jsonrpc: "2.0", id: call.id, result: call.method === "eth_chainId" ? "0x19" : "0x1" })); });
+  });
+  try {
+    await assert.rejects(() => connectCronosProviders({ urls: [url, other], chainId: 338, allowHttp: true }), /unexpected Cronos chain ID/);
+    assert.deepEqual(methods, [["eth_chainId", "identity"], ["eth_chainId", "identity"]]);
+    const providers = await connectCronosProviders({ urls: [url, other], chainId: 25, allowHttp: true });
+    assert.equal(await providers[0].getBlockNumber(), 1);
+  } finally { server.close(); }
+});
+
+// Audit regression: ethers' HTTP client followed redirects and inflated a
+// gzip body without bound before any size check.
+test("Xitcoin clients and ethers providers never follow redirects or inflate unbounded bodies", async () => {
+  const { gzipSync } = await import("node:zlib");
+  const bomb = gzipSync(Buffer.alloc(64 * 1024 * 1024, 0x20));
+  let redirects = 0;
+  const { server, url, other } = await localServer((request, response) => {
+    if (request.url.startsWith("/status") && redirects++ === 0) {
+      response.writeHead(302, { location: `${url}/status?r=1` }); response.end(); return;
+    }
+    response.writeHead(200, { "content-encoding": "gzip", "content-type": "application/json" });
+    response.end(bomb);
+  });
+  try {
+    const [first] = connectXitcoinClients({ urls: [url, other], allowHttp: true, chainId: "xitcoin-testnet-v2-1",
+      decodeBlock: decodeXitcoinOutboundBlock, decodeTransaction: () => [] });
+    await assert.rejects(() => first.status(), (error) => error.code === "http_status" && error.httpStatus === 302);
+    const before = process.memoryUsage().rss;
+    // The compressed bytes are what the transport counts: the body is read as
+    // is (identity), never inflated, so it is either refused or invalid JSON.
+    await assert.rejects(() => first.status());
+    await assert.rejects(() => connectCronosProviders({ urls: [url, other], chainId: 338, allowHttp: true }));
+    assert.ok(process.memoryUsage().rss - before < 32 * 1024 * 1024);
+    assert.equal(redirects, 2, "the redirect was not followed");
+  } finally { server.close(); }
+});
+
+test("signer and coordinator watchers use bounded Cronos providers after an eth_chainId check on every origin", async () => {
+  const { connectBoundedCronosProviders } = await import("../src/cronos-source.js");
+  const { buildSignerRuntime } = await import("../src/signer-bootstrap.js");
+  const { buildApprovalOnlyCoordinator } = await import("../src/coordinator-bootstrap.js");
+  let chain = "0x19";
+  const { server, url, other } = await localServer((request, response) => {
+    let body = "";
+    request.on("data", (chunk) => { body += chunk; });
+    request.on("end", () => { const call = JSON.parse(body);
+      response.end(JSON.stringify({ jsonrpc: "2.0", id: call.id, result: call.method === "eth_chainId" ? chain : "0x10" })); });
+  });
+  try {
+    await assert.rejects(() => connectBoundedCronosProviders({ urls: [url, other], chainId: 338, allowLoopbackHttp: true }),
+      (error) => error.code === "cronos_mainnet_rejected");
+    await assert.rejects(() => connectBoundedCronosProviders({ urls: [url, other], chainId: 25, allowLoopbackHttp: true }), /unexpected/);
+    chain = "0x152";
+    const providers = await connectBoundedCronosProviders({ urls: [url, other], chainId: 338, allowLoopbackHttp: true });
+    assert.deepEqual(await Promise.all(providers.map((provider) => provider.getBlockNumber())), [16, 16]);
+  } finally { server.close(); }
+  // Defaults of both runtimes (no ethers provider).
+  const source = (await import("node:fs/promises")).readFile;
+  for (const file of ["signer-bootstrap.js", "coordinator-bootstrap.js"]) {
+    const text = await source(new URL(`../src/${file}`, import.meta.url), "utf8");
+    assert.match(text, /connectCronos = connectBoundedCronosProviders/);
+    assert.doesNotMatch(text, /connectCronosProviders/);
+  }
+  assert.equal(typeof buildSignerRuntime, "function");
+  assert.equal(typeof buildApprovalOnlyCoordinator, "function");
 });

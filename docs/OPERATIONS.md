@@ -37,6 +37,14 @@ the process must never select one provider silently.
   scan begins. Reject Cronos mainnet chain ID `25` in the testnet profile.
 - Reject catching-up Xitcoin nodes, redirects, oversized responses and malformed
   JSON instead of silently retrying a different interpretation.
+- Every chain read of the signers and the coordinator goes through the bounded
+  transport (`src/bounded-transport.js`): no redirect, `accept-encoding:
+  identity` (a compressed body is never inflated), one overall deadline per
+  request and bytes counted while streaming, before any JSON parsing. Their
+  Cronos watcher providers (`connectBoundedCronosProviders`) start only after
+  every origin answers `eth_chainId` with `338`; the Xitcoin clients use the
+  bounded GET transport. The preflight's ethers providers use the same
+  transport and also ask every origin for `eth_chainId`.
 - Supply the Xitcoin outbound-message decoder from the canonical chain schema.
   The transport deliberately does not guess event attribute names.
 - A well-formed Xitcoin outbound event whose values are not canonical (for

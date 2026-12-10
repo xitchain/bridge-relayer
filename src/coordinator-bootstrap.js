@@ -8,7 +8,8 @@ import { runApprovalOnlyCycle } from "./coordinator.js";
 import { CronosRpcQuorum } from "./cronos-rpc.js";
 import { XitcoinRpcQuorum } from "./xitcoin-rpc.js";
 import { createCredentialedSignerClients } from "./coordinator-transport.js";
-import { connectCronosProviders, connectXitcoinClients, decodeXitcoinOutboundBlock, decodeXitcoinOutboundTransaction } from "./network.js";
+import { connectBoundedCronosProviders } from "./cronos-source.js";
+import { connectXitcoinClients, decodeXitcoinOutboundBlock, decodeXitcoinOutboundTransaction } from "./network.js";
 import { TESTNET_ROUTE_ID } from "./preflight.js";
 import { XITCOIN_TESTNET_ROUTE_ID, normalizeBytes32, validateRouteId } from "./protocol.js";
 import { RelayStore } from "./store.js";
@@ -120,7 +121,7 @@ export async function loadCoordinatorConfig(path, { open = openDefault, expected
 }
 
 export async function buildApprovalOnlyCoordinator(config, { credentialsDirectory,
-  connectCronos = connectCronosProviders, connectXitcoin = connectXitcoinClients,
+  connectCronos = connectBoundedCronosProviders, connectXitcoin = connectXitcoinClients,
   makeCronosWatcher = (options) => new CronosFinalizedWatcher(options), makeXitcoinWatcher = (options) => new XitcoinFinalizedWatcher(options),
   makeSignerClients = createCredentialedSignerClients, makeStore = (path) => new RelayStore(path), runCycle = runApprovalOnlyCycle,
   makeRetirementVerifier = (options) => createApprovalRetirementVerifier({

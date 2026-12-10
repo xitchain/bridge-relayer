@@ -4,8 +4,8 @@ import { isAbsolute, join } from "node:path";
 
 import { XITCOIN_TESTNET_ROUTE_ID, normalizeBytes32 } from "./protocol.js";
 import { TESTNET_ROUTE_ID } from "./preflight.js";
+import { connectBoundedCronosProviders } from "./cronos-source.js";
 import {
-  connectCronosProviders,
   connectXitcoinClients,
   decodeXitcoinOutboundBlock,
   decodeXitcoinOutboundTransaction,
@@ -128,7 +128,7 @@ export async function loadSignerConfig(path, { open = openDefault, expectedOwner
 
 export async function buildSignerRuntime(config, {
   credentialsDirectory,
-  connectCronos = connectCronosProviders,
+  connectCronos = connectBoundedCronosProviders,
   connectXitcoin = connectXitcoinClients,
   makeCronosWatcher = (options) => new CronosFinalizedWatcher(options),
   makeXitcoinWatcher = (options) => new XitcoinFinalizedWatcher(options),
