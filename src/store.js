@@ -172,22 +172,37 @@ export class RelayStore {
     // several deposits (one vault Released log each); one log never settles
     // two transfers. `log_index` is null only for a refund recorded before
     // on-chain verification (legacy) or on Xitcoin.
-    this.database.exec(`
-      DROP INDEX IF EXISTS transfers_refund_ref;
-      CREATE TABLE IF NOT EXISTS refunds (
-        source_chain TEXT NOT NULL,
-        source_ref TEXT NOT NULL,
-        refund_ref TEXT NOT NULL,
-        log_index INTEGER,
-        amount TEXT NOT NULL,
-        recorded_at INTEGER NOT NULL,
-        PRIMARY KEY (source_chain, source_ref)
-      ) STRICT;
-      CREATE UNIQUE INDEX IF NOT EXISTS refunds_log ON refunds(refund_ref, log_index) WHERE log_index IS NOT NULL;
-      INSERT OR IGNORE INTO refunds (source_chain, source_ref, refund_ref, log_index, amount, recorded_at)
-        SELECT source_chain, source_ref, refund_ref, NULL, CAST(json_extract(payload, '$.amount') AS TEXT), updated_at
-        FROM transfers WHERE refund_ref IS NOT NULL;
-    `);
+    // Opening an up-to-date store reads the schema only and takes no write
+    // lock (never waits for a concurrent writer); the migration runs, under
+    // one write transaction, only when something is missing.
+    const schema = new Set(this.database.prepare("SELECT name FROM sqlite_master WHERE type IN ('table', 'index')").all().map((item) => item.name));
+    const unmigrated = () => schema.has("refunds") && this.database.prepare(`SELECT EXISTS (SELECT 1 FROM transfers t WHERE t.refund_ref IS NOT NULL
+      AND NOT EXISTS (SELECT 1 FROM refunds r WHERE r.source_chain = t.source_chain AND r.source_ref = t.source_ref)) AS pending`).get().pending === 1;
+    if (schema.has("transfers_refund_ref") || !schema.has("refunds") || !schema.has("refunds_log") || unmigrated()) {
+      this.database.exec("BEGIN IMMEDIATE");
+      try {
+        this.database.exec(`
+          DROP INDEX IF EXISTS transfers_refund_ref;
+          CREATE TABLE IF NOT EXISTS refunds (
+            source_chain TEXT NOT NULL,
+            source_ref TEXT NOT NULL,
+            refund_ref TEXT NOT NULL,
+            log_index INTEGER,
+            amount TEXT NOT NULL,
+            recorded_at INTEGER NOT NULL,
+            PRIMARY KEY (source_chain, source_ref)
+          ) STRICT;
+          CREATE UNIQUE INDEX IF NOT EXISTS refunds_log ON refunds(refund_ref, log_index) WHERE log_index IS NOT NULL;
+          INSERT OR IGNORE INTO refunds (source_chain, source_ref, refund_ref, log_index, amount, recorded_at)
+            SELECT source_chain, source_ref, refund_ref, NULL, CAST(json_extract(payload, '$.amount') AS TEXT), updated_at
+            FROM transfers WHERE refund_ref IS NOT NULL;
+        `);
+        this.database.exec("COMMIT");
+      } catch (error) {
+        this.database.exec("ROLLBACK");
+        throw error;
+      }
+    }
     // Unverified records sharing one refund transaction are never rejected
     // (a batched refund is legitimate) but always reported for review.
     for (const duplicate of this.unverifiedSharedRefunds()) {
