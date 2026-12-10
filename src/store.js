@@ -133,6 +133,8 @@ export class RelayStore {
     // or destination transaction that returned the funds. Until it is set, the
     // reconciler counts a failed transfer as owed (refund pending).
     if (!columns.has("refund_ref")) this.database.exec("ALTER TABLE transfers ADD COLUMN refund_ref TEXT");
+    // One refund transaction settles one transfer, never two.
+    this.database.exec("CREATE UNIQUE INDEX IF NOT EXISTS transfers_refund_ref ON transfers(refund_ref) WHERE refund_ref IS NOT NULL");
     // Every approval request that was replaced by a re-issue, with its
     // approvals and the destination transaction bound to it. Append-only.
     this.database.exec(`
@@ -280,10 +282,17 @@ export class RelayStore {
   recordRefund(sourceChain, sourceRef, refundRef) {
     const reference = String(refundRef ?? "").toLowerCase();
     if (!/^0x[0-9a-f]{64}$/.test(reference)) throw new Error("refund reference must be a 32-byte transaction hash");
-    const result = this.database.prepare(`
+    const statement = this.database.prepare(`
       UPDATE transfers SET refund_ref = ?, updated_at = ?
       WHERE source_chain = ? AND source_ref = ? AND state = 'failed' AND (refund_ref IS NULL OR refund_ref = ?)
-    `).run(reference, Math.floor(Date.now() / 1000), sourceChain, sourceRef.toLowerCase(), reference);
+    `);
+    let result;
+    try {
+      result = statement.run(reference, Math.floor(Date.now() / 1000), sourceChain, sourceRef.toLowerCase(), reference);
+    } catch (error) {
+      if (/UNIQUE/.test(String(error?.message))) throw new Error("this refund transaction is already recorded for another transfer");
+      throw error;
+    }
     if (result.changes !== 1) throw new Error("only a failed transfer without another refund may record a refund");
     return this.get(sourceChain, sourceRef);
   }
@@ -490,6 +499,24 @@ export class RelayStore {
       SELECT signer, digest, signature, created_at FROM approvals
       WHERE source_chain = ? AND source_ref = ? ORDER BY signer
     `).all(sourceChain, sourceRef.toLowerCase());
+  }
+
+  // One scanned range: every verified record observed and finalized, then the
+  // checkpoint advanced, all or nothing.
+  commitScan(sourceChain, records, blockHeight, blockHash) {
+    this.database.exec("BEGIN IMMEDIATE");
+    try {
+      for (const record of records) {
+        const current = this.observe(record);
+        if (current.state === "observed") this.transition(sourceChain, record.sourceRef, "finalized");
+      }
+      const checkpoint = this.advanceCheckpoint(sourceChain, blockHeight, blockHash);
+      this.database.exec("COMMIT");
+      return checkpoint;
+    } catch (error) {
+      this.database.exec("ROLLBACK");
+      throw error;
+    }
   }
 
   checkpoint(sourceChain) {

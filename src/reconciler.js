@@ -148,7 +148,7 @@ function dailyUsage(value) {
 }
 
 export class Reconciler {
-  constructor({ source, alert, requestPause, mode = "dry_run", tolerance = 0n, confirmations = 2 } = {}) {
+  constructor({ source, alert, requestPause, mode = "dry_run", tolerance = 0n, confirmations = 2, blindRounds = 10 } = {}) {
     if (!source || typeof source.vaultLocked !== "function" || typeof source.chainOutstanding !== "function"
         || typeof source.inFlight !== "function") throw new Error("reconciliation source is required");
     if (typeof alert !== "function") throw new Error("alert sink is required");
@@ -162,6 +162,11 @@ export class Reconciler {
     this.mode = mode;
     this.tolerance = amount(tolerance, "tolerance");
     this.confirmations = rounds;
+    if (!Number.isSafeInteger(blindRounds) || blindRounds < 1 || blindRounds > 1_000) throw new Error("blind rounds must be between 1 and 1000");
+    // Rounds in a row without a reading: a reconciler that cannot see is not
+    // evidence of health either, so a long streak is critical.
+    this.blindRounds = blindRounds;
+    this.unreadableRounds = 0;
     this.consecutiveDeficits = 0;
     this.healthyRounds = 0;
     this.pauseRequested = false;
@@ -188,9 +193,15 @@ export class Reconciler {
       // deficit and never request a pause (src/reconciler-sources.js).
       const event = Object.freeze({ ...READ_FAILURES[readFailure(error)], reason: reasonOf(error), checkedAt: nowUnix });
       await this.alert(event);
+      this.unreadableRounds += 1;
+      if (this.unreadableRounds % this.blindRounds === 0) {
+        await this.alert(Object.freeze({ severity: "critical", kind: "reconciler_blind", rounds: this.unreadableRounds,
+          reason: event.reason, checkedAt: nowUnix }));
+      }
       return event;
     }
 
+    this.unreadableRounds = 0;
     // A deficit count resets only after `confirmations` healthy rounds in a
     // row: a deficit that comes and goes still reaches the pause request.
     if (report.status !== "deficit") {

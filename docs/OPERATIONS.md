@@ -196,9 +196,15 @@ Every term but `surplus` is owed and is tracked explicitly: deposits in
 flight up to the Cronos height read, burns in flight, failed transfers whose
 refund is not recorded yet (`refundPending`), and deposits in Cronos blocks
 above the coordinator's checkpoint up to the height read
-(`unscannedDeposits`, summed from the vault's `Deposited` logs in ranges of
-50 blocks; more than 2,000 blocks behind is `coordinator_scan_lagging`,
-unavailable). `supplyBacking` (vault locked minus every owed term other than
+(`unscannedDeposits`, read from the vault's `Deposited` logs in ranges of
+50 blocks, halved down to one block when an answer exceeds 16 logs; a deposit
+whose depositId is already a store row, in any state, is never counted again;
+more than 2,000 blocks behind is `coordinator_scan_lagging`, unavailable).
+The coordinator writes the rows of a scanned range and its checkpoint in one
+transaction. After `blindRounds` (default 10) unreadable rounds in a row the
+reconciler raises a critical `reconciler_blind` alert, and again every
+`blindRounds` rounds until a round reads. One refund transaction can be
+recorded for one transfer only. `supplyBacking` (vault locked minus every owed term other than
 the outstanding supply) below `chainOutstanding` is a deficit even when the
 vault holds more than the outstanding supply: a refund pending or an
 unscanned deposit never hides an unbacked mint. The deficit count resets only
@@ -324,7 +330,9 @@ activation.
   `policy.maximumAmount` equal to every signer's `policy.maximumAmount`; a
   deposit above it is refused (and refunded), not held. A transfer that stays
   deferred for many attempts (`attempts` in the cycle line) needs the same
-  review as an unavailable signer.
+  review as an unavailable signer. A re-issue that fails unexpectedly is
+  reported as a critical `reissue_failed` alert with its source reference and
+  never stops the cycle.
 - A critical watcher, approval or submission worker failure halts the runtime;
   operators must investigate instead of skipping the failed stage. The
   coordinator then writes `{"event":"coordinator_stopped","stage":...,"reason":...}`

@@ -1,6 +1,6 @@
 import { AbiCoder, Interface, getAddress, keccak256 } from "ethers";
 
-import { CronosRpcQuorum } from "./cronos-rpc.js";
+import { CronosRpcQuorum, RpcInvalid } from "./cronos-rpc.js";
 import { XITCOIN_TESTNET_ROUTE_ID } from "./protocol.js";
 import { inFlightFromStore } from "./reconciler.js";
 import { RelayStore, openRelayStoreReadOnly } from "./store.js";
@@ -50,6 +50,8 @@ const DEPOSITED = new Interface([
 // the round is unavailable, never a deficit.
 export const UNSCANNED_WINDOW_BLOCKS = 2_000;
 const UNSCANNED_CHUNK_BLOCKS = 50;
+// Bound on log queries for one round (each halving adds queries).
+const UNSCANNED_MAX_QUERIES = 2_000;
 
 function classify(error, chain) {
   if (error instanceof ReconciliationReadError) return error;
@@ -97,22 +99,38 @@ export function createCronosVaultReader({ rpc, vault, vaultCodeHash, confirmatio
         return Object.freeze({ amount, height, blockHash: block.hash, blockTime: block.timestamp });
       } catch (error) { throw classify(error, "cronos"); }
     },
-    // Sum of the vault's deposits in blocks [from, to], every origin agreeing.
+    // The vault's deposits in blocks [from, to] ({ depositId, amount }), every
+    // origin agreeing. A range whose answer exceeds the transport's bound (16
+    // logs) is halved, down to one block, so many deposits never blind it.
     async depositsBetween(from, to) {
       try {
         if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from < 1 || to < from) throw new ReconciliationReadError("unavailable", "cronos_invalid_range");
         if (to - from + 1 > UNSCANNED_WINDOW_BLOCKS) throw new ReconciliationReadError("unavailable", "coordinator_scan_lagging");
-        let total = 0n;
-        for (let start = from; start <= to; start += UNSCANNED_CHUNK_BLOCKS) {
-          const end = Math.min(to, start + UNSCANNED_CHUNK_BLOCKS - 1);
-          const logs = await rpc.logs({ address: target, topics: [DEPOSITED], fromBlock: `0x${start.toString(16)}`, toBlock: `0x${end.toString(16)}` });
+        const deposits = [];
+        const pending = [];
+        for (let start = to; start >= from; start -= UNSCANNED_CHUNK_BLOCKS) pending.push([Math.max(from, start - UNSCANNED_CHUNK_BLOCKS + 1), start]);
+        let queries = 0;
+        while (pending.length) {
+          const [start, end] = pending.pop();
+          if (++queries > UNSCANNED_MAX_QUERIES) throw new ReconciliationReadError("unavailable", "cronos_too_many_deposits");
+          let logs;
+          try {
+            logs = await rpc.logs({ address: target, topics: [DEPOSITED], fromBlock: `0x${start.toString(16)}`, toBlock: `0x${end.toString(16)}` });
+          } catch (error) {
+            if (!(error instanceof RpcInvalid) || start === end) throw error;
+            const middle = start + Math.floor((end - start) / 2);
+            pending.push([middle + 1, end], [start, middle]);
+            continue;
+          }
           for (const log of logs) {
-            if (log.removed || log.address !== target.toLowerCase() || log.topics[0] !== DEPOSITED) throw new ReconciliationReadError("unavailable", "cronos_invalid_deposit_log");
+            if (log.removed || log.address !== target.toLowerCase() || log.topics[0] !== DEPOSITED || log.topics.length !== 4) {
+              throw new ReconciliationReadError("unavailable", "cronos_invalid_deposit_log");
+            }
             const [, value] = AbiCoder.defaultAbiCoder().decode(["address", "uint256", "uint256"], log.data);
-            total += value;
+            deposits.push(Object.freeze({ depositId: log.topics[1], amount: value }));
           }
         }
-        return total;
+        return Object.freeze(deposits);
       } catch (error) { throw classify(error, "cronos"); }
     },
   });
@@ -158,21 +176,27 @@ export function createChainReconciliationSource({ cronos, xitcoin, store, openSt
     chainOutstanding: () => xitcoin.chainOutstanding(),
     async inFlight({ cronosHeight = null } = {}) {
       let view;
-      let pending;
       try {
-        view = store ?? openStore();
-        pending = inFlightFromStore(view, { cronosHeight });
-      } catch (error) {
-        throw error instanceof ReconciliationReadError ? error : new ReconciliationReadError("unavailable", "relay_store_unavailable");
+        try {
+          view = store ?? openStore();
+          const pending = inFlightFromStore(view, { cronosHeight });
+          let unscannedDeposits = 0n;
+          if (cronosHeight !== null && pending.cronosCheckpoint !== null && pending.cronosCheckpoint < cronosHeight) {
+            if (typeof cronos.depositsBetween !== "function") throw new ReconciliationReadError("unavailable", "coordinator_scan_lagging");
+            // A deposit the store already holds (any state) is counted there,
+            // never twice, whatever the checkpoint says.
+            const known = view.database.prepare("SELECT 1 FROM transfers WHERE source_chain = 'cronos' AND source_ref = ?");
+            for (const deposit of await cronos.depositsBetween(pending.cronosCheckpoint + 1, cronosHeight)) {
+              if (!known.get(String(deposit.depositId).toLowerCase().replace(/^0x/, ""))) unscannedDeposits += BigInt(deposit.amount);
+            }
+          }
+          return Object.freeze({ ...pending, unscannedDeposits });
+        } catch (error) {
+          throw error instanceof ReconciliationReadError ? error : new ReconciliationReadError("unavailable", "relay_store_unavailable");
+        }
       } finally {
         if (!store) try { view?.close(); } catch { /* Read-only view. */ }
       }
-      let unscannedDeposits = 0n;
-      if (cronosHeight !== null && pending.cronosCheckpoint !== null && pending.cronosCheckpoint < cronosHeight) {
-        if (typeof cronos.depositsBetween !== "function") throw new ReconciliationReadError("unavailable", "coordinator_scan_lagging");
-        unscannedDeposits = await cronos.depositsBetween(pending.cronosCheckpoint + 1, cronosHeight);
-      }
-      return Object.freeze({ ...pending, unscannedDeposits });
     },
   });
 }

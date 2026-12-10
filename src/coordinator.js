@@ -180,23 +180,32 @@ export async function returnExpiredApprovals({ store, build, nowUnix, windowSeco
   verifyRetired, limit = 100 }) {
   let returned = 0, processed = 0;
   const waiting = [];
+  const failed = [];
+  // Each re-issue stands alone: one that fails (a mismatching persisted
+  // request, a store conflict, an unexpected verifier error) is reported with
+  // a stable code and never stops the others or the approval cycle.
   for (const transfer of store.reissueRequests({ limit })) {
-    if (transfer.processed_elsewhere !== null) { waiting.push("awaiting_release_elsewhere"); continue; }
-    const previous = store.approvalRequest(transfer.source_chain, transfer.source_ref);
-    if (!previous || previous.deadlineUnix + graceSeconds >= nowUnix) { waiting.push("approval_reissue_grace"); continue; }
-    const next = build(transfer, nowUnix + windowSeconds);
-    if (approvalSourceKey(next) !== approvalSourceKey(previous) || approvalContentHash(next) !== approvalContentHash(previous)) {
-      throw new Error("re-issued approval request does not match the persisted source event");
+    try {
+      if (transfer.processed_elsewhere !== null) { waiting.push("awaiting_release_elsewhere"); continue; }
+      const previous = store.approvalRequest(transfer.source_chain, transfer.source_ref);
+      if (!previous || previous.deadlineUnix + graceSeconds >= nowUnix) { waiting.push("approval_reissue_grace"); continue; }
+      const next = build(transfer, nowUnix + windowSeconds);
+      if (approvalSourceKey(next) !== approvalSourceKey(previous) || approvalContentHash(next) !== approvalContentHash(previous)) {
+        throw new Error("re-issued approval request does not match the persisted source event");
+      }
+      const retired = await retirement(verifyRetired, next, previous.deadlineUnix);
+      if (retired.wait === "transfer_processed") {
+        if (store.markProcessedElsewhere(transfer.source_chain, transfer.source_ref, { digest: previous.digest })) processed += 1;
+      }
+      if (retired.wait) { waiting.push(retired.wait); continue; }
+      store.returnForReissue(transfer.source_chain, transfer.source_ref, previous, next, { nowUnix });
+      returned += 1;
+    } catch {
+      waiting.push("reissue_failed");
+      failed.push(Object.freeze({ sourceChain: transfer.source_chain, sourceRef: transfer.source_ref, code: "reissue_failed" }));
     }
-    const retired = await retirement(verifyRetired, next, previous.deadlineUnix);
-    if (retired.wait === "transfer_processed") {
-      if (store.markProcessedElsewhere(transfer.source_chain, transfer.source_ref, { digest: previous.digest })) processed += 1;
-    }
-    if (retired.wait) { waiting.push(retired.wait); continue; }
-    store.returnForReissue(transfer.source_chain, transfer.source_ref, previous, next, { nowUnix });
-    returned += 1;
   }
-  return Object.freeze({ returned, processedElsewhere: processed, waiting: Object.freeze(waiting) });
+  return Object.freeze({ returned, processedElsewhere: processed, waiting: Object.freeze(waiting), failed: Object.freeze(failed) });
 }
 
 export async function scanFinalizedBatch({ watcher, store, sourceChain, startHeight = 1, maxBatch = 100 }) {
@@ -213,14 +222,15 @@ export async function scanFinalizedBatch({ watcher, store, sourceChain, startHei
   for (const record of events) {
     if (record.sourceChain !== sourceChain) throw new FinalityViolation("watcher returned the wrong source chain");
     await watcher.verifyCanonicalEvent(record);
-    const current = store.observe(record);
-    if (current.state === "observed") store.transition(sourceChain, record.sourceRef, "finalized");
   }
   const canonical = await watcher.canonicalBlock(to);
   if (Number(canonical.height ?? canonical.number) !== to) {
     throw new FinalityViolation("checkpoint block height mismatch");
   }
-  store.advanceCheckpoint(sourceChain, to, canonical.hash);
+  // The rows of the range and its checkpoint are written in one transaction:
+  // a crash never leaves rows above the checkpoint (the reconciler counts the
+  // vault's deposits above the checkpoint as unscanned).
+  store.commitScan(sourceChain, events, to, canonical.hash);
   return { from, to, observed: events.length, idle: false };
 }
 
@@ -337,6 +347,7 @@ export async function runApprovalOnlyCycle({
     returnedForReissue: returns.returned,
     processedElsewhere: returns.processedElsewhere,
     reissueWaiting: Object.freeze(reissueWaiting),
+    reissueFailed: returns.failed,
     submissions: 0,
   });
 }

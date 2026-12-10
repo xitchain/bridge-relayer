@@ -326,14 +326,14 @@ test("a given-up approval whose replay key the destination shows used is routed 
   const verifyRetired = async (input) => { checks.push(input); throw new RetirementUnproven("transfer_processed"); };
   const cycle = () => returnExpiredApprovals({ store, build, nowUnix: 1_900_000_500, windowSeconds: 600, verifyRetired });
   // Without the submitter's request nothing happens.
-  assert.deepEqual(await cycle(), { returned: 0, processedElsewhere: 0, waiting: [] });
+  assert.deepEqual(await cycle(), { returned: 0, processedElsewhere: 0, waiting: [], failed: [] });
   assert.equal(store.requestReissue(sourceChain, sourceRef, { digest: request.digest }), true);
-  assert.deepEqual(await cycle(), { returned: 0, processedElsewhere: 1, waiting: ["transfer_processed"] });
+  assert.deepEqual(await cycle(), { returned: 0, processedElsewhere: 1, waiting: ["transfer_processed"], failed: [] });
   assert.equal(store.processedElsewhere(sourceChain, sourceRef), request.digest);
   assert.equal(store.get(sourceChain, sourceRef).state, "approved");
   assert.equal(store.approvalRequest(sourceChain, sourceRef).digest, request.digest);
   // Flagged once: never checked or re-issued again; the submitter completes it.
-  assert.deepEqual(await cycle(), { returned: 0, processedElsewhere: 0, waiting: ["awaiting_release_elsewhere"] });
+  assert.deepEqual(await cycle(), { returned: 0, processedElsewhere: 0, waiting: ["awaiting_release_elsewhere"], failed: [] });
   assert.equal(checks.length, 1);
   assert.throws(() => store.returnForReissue(sourceChain, sourceRef, request, build(store.get(sourceChain, sourceRef), 1_900_001_000),
     { nowUnix: 1_900_000_500 }), /not awaiting/);
@@ -476,5 +476,35 @@ test("a refund is recorded once, only on a failed transfer", () => {
   assert.equal(store.recordRefund("cronos", ref, refundTx.toUpperCase().replace("0X", "0x")).refund_ref, refundTx);
   assert.equal(store.recordRefund("cronos", ref, refundTx).refund_ref, refundTx);
   assert.throws(() => store.recordRefund("cronos", ref, `0x${"ef".repeat(32)}`), /another refund/);
+  // One refund transaction settles one transfer only.
+  const other = `0x${"ac".repeat(32)}`;
+  store.observe({ sourceChain: "cronos", sourceRef: other, routeId: "route", blockHeight: 1, blockHash, payload: { amount: "1" } });
+  store.transition("cronos", other, "finalized");
+  store.refuseTransfer("cronos", other, { code: "amount_out_of_policy" });
+  assert.throws(() => store.recordRefund("cronos", other, refundTx), /already recorded for another transfer/);
+  assert.equal(store.get("cronos", other).refund_ref, null);
+  store.close();
+});
+
+test("one re-issue that fails is reported and never stops the other re-issues", async () => {
+  const { approvedTransfer } = await import("./fixtures/durable-adapter.js");
+  const { returnExpiredApprovals } = await import("../src/coordinator.js");
+  const { TESTNET_ROUTE_ID } = await import("../src/preflight.js");
+  const store = new RelayStore();
+  const bad = approvedTransfer(store, "cronos", 1, { deadlineUnix: 1_900_000_030 });
+  const good = approvedTransfer(store, "cronos", 2, { deadlineUnix: 1_900_000_030 });
+  for (const item of [bad, good]) assert.equal(store.requestReissue(item.sourceChain, item.sourceRef, { digest: item.request.digest }), true);
+  const build = (transfer, deadlineUnix) => {
+    if (transfer.source_ref === bad.sourceRef.toLowerCase()) throw new Error("corrupt row");
+    return buildTransferApprovalRequest({ transfer: { ...transfer, state: "finalized" },
+      routeId: XITCOIN_TESTNET_ROUTE_ID, cronosRouteId: TESTNET_ROUTE_ID, cronosChainId: 338, cronosVault: "0x1c94273C0b199b139D82da3786C9eCbE189D5919",
+      xitcoinChainId: "xitcoin-testnet-v2-1", signerSetVersion: 1, deadlineUnix });
+  };
+  const result = await returnExpiredApprovals({ store, build, nowUnix: 1_900_000_500, windowSeconds: 600,
+    verifyRetired: async () => ({ retired: true }) });
+  assert.equal(result.returned, 1);
+  assert.deepEqual(result.failed, [{ sourceChain: bad.sourceChain, sourceRef: bad.sourceRef.toLowerCase(), code: "reissue_failed" }]);
+  assert.equal(store.get(good.sourceChain, good.sourceRef).state, "finalized");
+  assert.equal(store.get(bad.sourceChain, bad.sourceRef).state, "approved");
   store.close();
 });

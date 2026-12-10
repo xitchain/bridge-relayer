@@ -32,6 +32,9 @@ export function logCycleReport(report, { stdout = process.stdout, stderr = proce
   for (const item of report.refused ?? []) {
     write(stderr, { alert: "transfer_refused", severity: "critical", sourceChain: item.sourceChain, sourceRef: item.sourceRef, code: item.code });
   }
+  for (const item of report.reissueFailed ?? []) {
+    write(stderr, { alert: "reissue_failed", severity: "critical", sourceChain: item.sourceChain, sourceRef: item.sourceRef, code: item.code });
+  }
   const deferred = report.deferred ?? [];
   write(stdout, { mode: report.mode, approved: report.approved, refused: (report.refused ?? []).length, deferred: deferred.length,
     inBackoff: report.inBackoff ?? 0, submissions: 0,

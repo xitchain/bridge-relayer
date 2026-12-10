@@ -212,7 +212,7 @@ test("the reconciler reads the coordinator store read-only and counts deposits a
     view.close();
     const ranges = [];
     const source = createChainReconciliationSource({
-      cronos: { async vaultLocked() { return { amount: 117n, height: 9 }; }, async depositsBetween(from, to) { ranges.push([from, to]); return 10n; } },
+      cronos: { async vaultLocked() { return { amount: 117n, height: 9 }; }, async depositsBetween(from, to) { ranges.push([from, to]); return [{ depositId: `0x${"bc".repeat(32)}`, amount: 10n }]; } },
       xitcoin: { async chainOutstanding() { return { amount: 100n, height: 3 }; } },
       openStore: () => openRelayStoreReadOnly(path) });
     const report = await new Reconciler({ source, alert: async () => {} }).runOnce();
@@ -245,7 +245,7 @@ test("unscanned deposits are summed from agreeing vault logs in bounded ranges",
   };
   const rpc = new CronosRpcQuorum({ urls: ["http://127.0.0.1:1", "http://127.0.0.1:2"], allowLoopbackHttp: true, fetchImpl });
   const reader = createCronosVaultReader({ rpc, vault, vaultCodeHash: `0x${"12".repeat(32)}`, confirmations: 2 });
-  assert.equal(await reader.depositsBetween(10, 149), 12n);
+  assert.deepEqual((await reader.depositsBetween(10, 149)).map((item) => item.amount), [5n, 7n]);
   assert.ok(filters.every((filter) => Number(filter.toBlock) - Number(filter.fromBlock) < 50 && filter.topics[0] === topic));
   await assert.rejects(reader.depositsBetween(1, UNSCANNED_WINDOW_BLOCKS + 1), (error) => error.code === "coordinator_scan_lagging");
 });
@@ -274,4 +274,79 @@ test("the operator records a reviewed refund on a failed transfer only", async (
     assert.equal(runRelayStoreCli(["record-refund", "--store", "relative.sqlite", ...args.slice(3)], io), 1);
     store.close();
   } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+// Review regression: a deposit row written before its checkpoint (a crash
+// mid-batch, before rows and checkpoint were committed together) was counted
+// both in flight and as unscanned: a false critical deficit.
+test("a deposit the store already holds is never counted again as unscanned", async () => {
+  const { createChainReconciliationSource } = await import("../src/reconciler-sources.js");
+  const store = new RelayStore(":memory:");
+  const hash = `0x${"11".repeat(32)}`;
+  store.advanceCheckpoint("cronos", 100, hash);
+  store.observe({ sourceChain: "cronos", sourceRef: "ab".repeat(32), routeId: `0x${"22".repeat(32)}`, blockHeight: 105, blockHash: hash,
+    transactionHash: hash, logIndex: 0, payload: { amount: "1000", depositId: `0x${"ab".repeat(32)}` } });
+  const source = createChainReconciliationSource({
+    cronos: { async vaultLocked() { return { amount: 1500n, height: 110 }; },
+      async depositsBetween() { return [{ depositId: `0x${"AB".repeat(32)}`, amount: 1000n }, { depositId: `0x${"cd".repeat(32)}`, amount: 500n }]; } },
+    xitcoin: { async chainOutstanding() { return { amount: 0n, height: 1 }; } }, store });
+  const report = await new Reconciler({ source, alert: async () => {} }).runOnce();
+  assert.deepEqual([report.status, report.lockedNotMinted, report.unscannedDeposits], ["ok", "1000", "500"]);
+  store.close();
+});
+
+test("rows and their checkpoint are committed together: a failed scan writes neither", async () => {
+  const { scanFinalizedBatch } = await import("../src/coordinator.js");
+  const store = new RelayStore(":memory:");
+  const hash = `0x${"11".repeat(32)}`;
+  const record = (n) => ({ sourceChain: "cronos", sourceRef: n.repeat(64), routeId: "r", blockHeight: 5, blockHash: hash, payload: { amount: "1" } });
+  const watcher = { async latestFinalizedHeight() { return 5; }, async events() { return [record("a"), record("b")]; },
+    async verifyCanonicalEvent() { return true; }, async canonicalBlock() { throw new Error("RPC down"); } };
+  await assert.rejects(scanFinalizedBatch({ watcher, store, sourceChain: "cronos" }), /RPC down/);
+  assert.deepEqual([store.pending().length, store.checkpoint("cronos")], [0, undefined]);
+  watcher.canonicalBlock = async (height) => ({ number: height, hash });
+  await scanFinalizedBatch({ watcher, store, sourceChain: "cronos" });
+  assert.deepEqual([store.pending().length, store.checkpoint("cronos").block_height], [2, 5]);
+  store.close();
+});
+
+test("a range with more deposits than one answer may hold is halved down to single blocks", async () => {
+  const { AbiCoder, Interface } = await import("ethers");
+  const { CronosRpcQuorum } = await import("../src/cronos-rpc.js");
+  const { createCronosVaultReader } = await import("../src/reconciler-sources.js");
+  const vault = "0x00000000000000000000000000000000000000aa";
+  const topic = new Interface(["event Deposited(bytes32 indexed depositId,bytes32 indexed routeId,address indexed depositor,address recipient,uint256 amount,uint256 nonce)"]).getEvent("Deposited").topicHash;
+  // 12 deposits in each of blocks 40 and 41, one in block 30: 25 in one 50-block range.
+  const all = [...Array(12).fill(40), ...Array(12).fill(41), 30].map((block, index) => ({ address: vault,
+    topics: [topic, `0x${(index + 1).toString(16).padStart(64, "0")}`, `0x${"02".repeat(32)}`, `0x${"00".repeat(12)}${"03".repeat(20)}`],
+    data: AbiCoder.defaultAbiCoder().encode(["address", "uint256", "uint256"], [`0x${"04".repeat(20)}`, 1n, 1n]), removed: false,
+    logIndex: "0x0", transactionIndex: "0x0", transactionHash: `0x${"05".repeat(32)}`, blockHash: `0x${"06".repeat(32)}`, blockNumber: `0x${block.toString(16)}` }));
+  let queries = 0;
+  const fetchImpl = async (_url, { body }) => {
+    const call = JSON.parse(body);
+    queries += 1;
+    const from = Number(call.params[0].fromBlock), to = Number(call.params[0].toBlock);
+    return new Response(JSON.stringify({ jsonrpc: "2.0", id: call.id, result: all.filter((item) => Number(item.blockNumber) >= from && Number(item.blockNumber) <= to) }));
+  };
+  const reader = createCronosVaultReader({ rpc: new CronosRpcQuorum({ urls: ["http://127.0.0.1:1", "http://127.0.0.1:2"], allowLoopbackHttp: true, fetchImpl }),
+    vault, vaultCodeHash: `0x${"12".repeat(32)}`, confirmations: 2 });
+  const deposits = await reader.depositsBetween(1, 120);
+  assert.equal(deposits.length, 25);
+  assert.equal(new Set(deposits.map((item) => item.depositId)).size, 25);
+  assert.ok(queries > 6);
+});
+
+test("a reconciler that cannot read for many rounds in a row raises a critical blind alert", async () => {
+  const alerts = [];
+  let failing = true;
+  const readings = source([{ locked: 100n, outstanding: 100n }]);
+  const reconciler = new Reconciler({ alert: async (event) => { alerts.push(event); }, blindRounds: 3, source: { ...readings,
+    async inFlight(options) { if (failing) { const { ReconciliationReadError } = await import("../src/reconciler-sources.js"); throw new ReconciliationReadError("unavailable", "coordinator_scan_lagging"); } return readings.inFlight(options); } } });
+  for (let round = 0; round < 7; round += 1) await reconciler.runOnce({ nowUnix: round });
+  const blind = alerts.filter((event) => event.kind === "reconciler_blind");
+  assert.deepEqual(blind.map((event) => [event.severity, event.rounds, event.reason]), [["critical", 3, "coordinator_scan_lagging"], ["critical", 6, "coordinator_scan_lagging"]]);
+  failing = false;
+  await reconciler.runOnce({ nowUnix: 8 });
+  assert.equal(reconciler.unreadableRounds, 0);
+  assert.throws(() => new Reconciler({ source: readings, alert: async () => {}, blindRounds: 0 }), /blind rounds/);
 });

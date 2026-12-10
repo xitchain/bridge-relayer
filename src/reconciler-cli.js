@@ -15,7 +15,7 @@ function integer(value, label, minimum, maximum) {
 
 export function loadReconcilerConfig(path) {
   const config = JSON.parse(readFileSync(path, "utf8"));
-  const allowed = ["version", "mode", "storePath", "statusPath", "intervalSeconds", "reconcilerMode", "deficitRounds", "tolerance", "cronos", "xitcoin"];
+  const allowed = ["version", "mode", "storePath", "statusPath", "intervalSeconds", "reconcilerMode", "deficitRounds", "blindRounds", "tolerance", "cronos", "xitcoin"];
   for (const key of Object.keys(config)) if (!allowed.includes(key)) throw new Error(`unknown reconciler config field: ${key}`);
   if (config.version !== 1 || !["testnet", "mainnet"].includes(config.mode)) throw new Error("reconciler config version or mode is invalid");
   if (!RECONCILER_MODES.includes(config.reconcilerMode)) throw new Error("reconciler mode is invalid");
@@ -31,6 +31,7 @@ export function loadReconcilerConfig(path) {
     intervalSeconds: integer(config.intervalSeconds, "interval", 30, 3_600),
     reconcilerMode: config.reconcilerMode,
     deficitRounds: integer(config.deficitRounds, "deficit rounds", 1, 100),
+    blindRounds: integer(config.blindRounds ?? 10, "blind rounds", 1, 1_000),
     tolerance: BigInt(config.tolerance ?? "0"),
     source: {
       cronosRpcUrls: cronos.rpcUrls, vault: cronos.vault, vaultCodeHash: cronos.vaultCodeHash.toLowerCase(),
@@ -59,7 +60,7 @@ async function main() {
   const reconciler = new Reconciler({
     source: connectReconciliationSource({ ...config.source, storePath: config.storePath }),
     alert: async (event) => { alerts.push(event); process.stdout.write(`${json({ alert: event })}\n`); },
-    mode: config.reconcilerMode, tolerance: config.tolerance, confirmations: config.deficitRounds,
+    mode: config.reconcilerMode, tolerance: config.tolerance, confirmations: config.deficitRounds, blindRounds: config.blindRounds,
   });
   let stopping = false;
   process.once("SIGTERM", () => { stopping = true; });
