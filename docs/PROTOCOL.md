@@ -211,8 +211,10 @@ coordinator:
   declared deadline. Each re-issue is appended, with that evidence
   (destination, height, block time), to the journal's append-only
   `approval_reissues` table in the same transaction as the new signature;
-- a source event closed by an operator (`npm run signer:journal -- close ...`,
-  used for refunds) is never signed again.
+- a source event closed by an operator (`npm run signer:journal -- close
+  --config ... --deposit-id ...`, used for refunds; the key is computed from
+  the depositId and the signer's configured Cronos chain ID) is never signed
+  again.
 
 The row is committed (`synchronous=FULL`) before the signature leaves the
 service; if the conditional write fails the signature is discarded.

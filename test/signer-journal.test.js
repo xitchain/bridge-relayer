@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { readFile, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SigningKey, computeAddress } from "ethers";
@@ -183,22 +183,40 @@ test("a signer service cannot be built without a durable journal", () => {
     verifySource: async () => ({}), signDigest: async () => "0x" }), /journal/);
 });
 
-test("operator CLI shows and closes a source event without signing", async () => {
+test("operator CLI closes a deposit by depositId with the key of the configured Cronos chain, never a raw key", async () => {
   const { runSignerJournalCli } = await import("../src/signer-journal-cli.js");
+  const vectors = JSON.parse(await readFile(new URL("./fixtures/attestation-cross-check.json", import.meta.url), "utf8"));
+  const depositId = vectors.attestation.sourceRef;
   const dir = await mkdtemp(join(tmpdir(), "xitcoin-signer-journal-cli-"));
   const path = join(dir, "approvals.sqlite");
   const output = [];
-  const io = { stdout: { write: (text) => output.push(text) }, stderr: { write: (text) => output.push(text) } };
+  const io = { stdout: { write: (text) => output.push(text) }, stderr: { write: (text) => output.push(text) },
+    loadConfig: async (configPath) => { assert.equal(configPath, "/etc/xitcoin-bridge/signer-1.json");
+      return { journalPath: path, policy: { cronosChainId: 338 } }; } };
+  const run = (args) => runSignerJournalCli(args, io);
   try {
-    const key = approvalSourceKey(inbound());
-    assert.equal(runSignerJournalCli(["close", path, key, "refund", "approved"], io), 0);
-    assert.equal(JSON.parse(output.at(-1)).close_reason, "refund approved");
-    assert.equal(runSignerJournalCli(["show", path, key], io), 0);
-    assert.equal(JSON.parse(output.at(-1)).state, "closed");
-    assert.equal(runSignerJournalCli(["close", "relative.sqlite", key, "x"], io), 1);
-    assert.equal(runSignerJournalCli(["close", path, "0x1234", "x"], io), 1);
+    const testnet = vectors.vectors.find((vector) => vector.sourceChainId === "338");
+    const mainnet = vectors.vectors.find((vector) => vector.sourceChainId === "25");
+    assert.equal(await run(["close", "--config", "/etc/xitcoin-bridge/signer-1.json", "--deposit-id", depositId.toUpperCase().replace("0X", "0x"),
+      "--reason", "refund T-1"]), 0);
+    const closed = JSON.parse(output.at(-1));
+    // The key is the chain's attestation ID for chain 338 (pos-chain cross-check vector), not 25.
+    assert.deepEqual([closed.sourceChainId, closed.sourceKey, closed.row.state, closed.row.close_reason],
+      ["338", testnet.id, "closed", "refund T-1"]);
+    assert.notEqual(closed.sourceKey, mainnet.id);
+    assert.equal(await run(["show", "--config", "/etc/xitcoin-bridge/signer-1.json", "--deposit-id", depositId]), 0);
+    assert.equal(JSON.parse(output.at(-1)).row.state, "closed");
+    // The old positional form (journal path and raw source key) and malformed input are refused.
+    for (const args of [["close", path, testnet.id, "refund"], ["close", "--config", "/etc/xitcoin-bridge/signer-1.json", "--source-key", testnet.id, "--reason", "x"],
+      ["close", "--config", "relative.json", "--deposit-id", depositId, "--reason", "x"], ["close", "--config", "/etc/xitcoin-bridge/signer-1.json", "--deposit-id", "0x1234", "--reason", "x"],
+      ["close", "--config", "/etc/xitcoin-bridge/signer-1.json", "--deposit-id", depositId], ["show", "--config", "/etc/xitcoin-bridge/signer-1.json", "--deposit-id", depositId, "--reason", "x"]]) {
+      assert.equal(await run(args), 1, args.join(" "));
+      assert.match(output.at(-1), /^usage/);
+    }
+    // A signer refuses the deposit from now on.
     const journal = new SignerApprovalJournal(path);
-    await assert.rejects(() => service(journal).approve(inbound(), { nowUnix: NOW }), /closed/);
+    assert.throws(() => journal.plan({ sourceKey: testnet.id, contentHash: `0x${"11".repeat(32)}`, digest: `0x${"22".repeat(32)}`,
+      deadline: 1_900_000_300, nowUnix: 1_900_000_000 }), /closed/);
     journal.shutdown();
   } finally { await rm(dir, { recursive: true, force: true }); }
 });

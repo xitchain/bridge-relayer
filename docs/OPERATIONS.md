@@ -139,10 +139,20 @@ the chain limits), but a deposit that is already locked follows this procedure:
 3. Blocked recipient, or a deposit the owner decides not to mint: refund on
    Cronos. The owner approves the refund in writing with the depositId, amount
    and original depositor. Each signer operator first closes the deposit in its
-   own journal (`npm run signer:journal -- close <journal> <attestation ID>
-   "refund <ticket>"`), which makes later mint approvals impossible; the
-   attestation ID is printed by `xitcoind query bridge source-deposit-key 25
-   <depositId>`. Two signers then sign a vault `Release` to the original
+   own journal, which makes later mint approvals impossible:
+
+   ```sh
+   npm run signer:journal -- close --config /etc/xitcoin-bridge/signer-N.json \
+     --deposit-id 0x<depositId> --reason "refund <ticket>"
+   ```
+
+   The tool reads the journal path and the Cronos chain ID (`338` on testnet)
+   from the signer's own configuration and computes the source key (the
+   chain's attestation ID) from the depositId itself; it refuses raw keys. It
+   prints the key: it must equal `xitcoind query bridge source-deposit-key 338
+   <depositId>` (never `25` on this deployment, which gives another key and
+   leaves the deposit open). `show` with the same options prints the journal
+   row. Two signers then sign a vault `Release` to the original
    depositor with `sourceBurnId = keccak256("xitcoin-bridge-refund-v1" ||
    depositId)`, which cannot collide with a chain burn request ID. The signer
    service cannot produce this signature (it only signs releases backed by a
