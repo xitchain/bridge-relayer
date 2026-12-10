@@ -4,7 +4,6 @@ import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { Reconciler, RECONCILER_MODES } from "./reconciler.js";
 import { connectReconciliationSource } from "./reconciler-sources.js";
-import { RelayStore } from "./store.js";
 
 const HEX32 = /^0x[0-9a-fA-F]{64}$/;
 const ADDRESS = /^0x[0-9a-fA-F]{40}$/;
@@ -54,10 +53,11 @@ async function main() {
   const [configPath] = process.argv.slice(2);
   if (!configPath || process.argv.length !== 3) throw new Error("usage: reconciler-cli /absolute/path/to/reconciler.json");
   const config = loadReconcilerConfig(configPath);
-  const store = new RelayStore(config.storePath);
+  // The coordinator's store is opened read-only for each round: no schema
+  // change, no write (store.js openRelayStoreReadOnly).
   const alerts = [];
   const reconciler = new Reconciler({
-    source: connectReconciliationSource({ ...config.source, store }),
+    source: connectReconciliationSource({ ...config.source, storePath: config.storePath }),
     alert: async (event) => { alerts.push(event); process.stdout.write(`${json({ alert: event })}\n`); },
     mode: config.reconcilerMode, tolerance: config.tolerance, confirmations: config.deficitRounds,
   });
@@ -65,17 +65,13 @@ async function main() {
   process.once("SIGTERM", () => { stopping = true; });
   process.once("SIGINT", () => { stopping = true; });
   process.stdout.write(`${json({ ready: true, mode: config.reconcilerMode })}\n`);
-  try {
-    while (!stopping) {
-      alerts.length = 0;
-      const report = await reconciler.runOnce();
-      const status = { checkedAt: report.checkedAt, status: report.status ?? report.kind, report, alerts: [...alerts] };
-      writeStatus(config.statusPath, status);
-      if (report.status) process.stdout.write(`${json({ status: report.status, vaultLocked: report.vaultLocked, chainOutstanding: report.chainOutstanding, cronosHeight: report.cronosHeight, xitcoinHeight: report.xitcoinHeight })}\n`);
-      for (let waited = 0; waited < config.intervalSeconds && !stopping; waited += 1) await delay(1_000);
-    }
-  } finally {
-    store.close?.();
+  while (!stopping) {
+    alerts.length = 0;
+    const report = await reconciler.runOnce();
+    const status = { checkedAt: report.checkedAt, status: report.status ?? report.kind, report, alerts: [...alerts] };
+    writeStatus(config.statusPath, status);
+    if (report.status) process.stdout.write(`${json({ status: report.status, vaultLocked: report.vaultLocked, chainOutstanding: report.chainOutstanding, supplyBacking: report.supplyBacking, refundPending: report.refundPending, unscannedDeposits: report.unscannedDeposits, cronosHeight: report.cronosHeight, xitcoinHeight: report.xitcoinHeight })}\n`);
+    for (let waited = 0; waited < config.intervalSeconds && !stopping; waited += 1) await delay(1_000);
   }
 }
 

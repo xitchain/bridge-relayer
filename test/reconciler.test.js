@@ -40,9 +40,10 @@ test("request-pause mode hands one structured request to the injected hook after
     mode: "request_pause", confirmations: 2,
   });
   await reconciler.runOnce();
-  await reconciler.runOnce(); // balanced: resets the counter
-  await reconciler.runOnce();
+  await reconciler.runOnce(); // balanced once: not enough to reset the count
   assert.equal(requests.length, 0);
+  await reconciler.runOnce();
+  assert.equal(requests.length, 1);
   await reconciler.runOnce();
   assert.equal(requests.length, 1);
   assert.equal(requests[0].action, "guardian_pause");
@@ -74,7 +75,15 @@ test("decodes the chain outstanding store value and sums in-flight transfers fro
   store.observe({ sourceChain: "xitcoin", sourceRef: `0x${"cc".repeat(32)}`, routeId: "r", blockHeight: 1, blockHash, payload: { amount: "3" } });
   store.observe({ sourceChain: "cronos", sourceRef: "dd".repeat(32), routeId: "r", blockHeight: 1, blockHash, payload: { amount: "100" } });
   store.transition("cronos", "dd".repeat(32), "reorged");
-  assert.deepEqual(inFlightFromStore(store), { lockedNotMinted: 7n, burnedNotReleased: 3n });
+  // The failed deposit is owed until its refund is recorded.
+  assert.deepEqual(inFlightFromStore(store), { lockedNotMinted: 7n, burnedNotReleased: 3n, refundPending: 5n, cronosCheckpoint: null });
+  store.recordRefund("cronos", "bb".repeat(32), `0x${"ee".repeat(32)}`);
+  assert.deepEqual(inFlightFromStore(store), { lockedNotMinted: 7n, burnedNotReleased: 3n, refundPending: 0n, cronosCheckpoint: null });
+  // A deposit above the Cronos height read is not in that vault balance yet.
+  store.observe({ sourceChain: "cronos", sourceRef: "ef".repeat(32), routeId: "r", blockHeight: 9, blockHash, payload: { amount: "40" } });
+  store.advanceCheckpoint("cronos", 9, blockHash);
+  assert.deepEqual(inFlightFromStore(store, { cronosHeight: 8 }), { lockedNotMinted: 7n, burnedNotReleased: 3n, refundPending: 0n, cronosCheckpoint: 9 });
+  assert.equal(inFlightFromStore(store, { cronosHeight: 9 }).lockedNotMinted, 47n);
   store.close();
 });
 
@@ -155,4 +164,114 @@ test("a vault deficit raises a critical alert and a guardian pause request", asy
   assert.equal(paused.severity, "critical");
   assert.equal(paused.request.action, "guardian_pause");
   assert.ok(alerts.every((event) => event.severity === "critical"));
+});
+
+// Audit regression: a refund-pending deposit (or an unscanned one) in the
+// vault used to net against an unbacked mint and report "ok".
+test("owed amounts outside the minted supply can never hide an unbacked mint", () => {
+  const hidden = { vaultLocked: 100n, chainOutstanding: 100n, lockedNotMinted: 0n, burnedNotReleased: 0n };
+  assert.equal(reconcile(hidden).status, "ok");
+  const withRefund = reconcile({ ...hidden, refundPending: 10n });
+  assert.deepEqual([withRefund.status, withRefund.supplyBacking, withRefund.difference], ["deficit", "90", "-10"]);
+  const withUnscanned = reconcile({ ...hidden, vaultLocked: 110n, chainOutstanding: 110n, unscannedDeposits: 10n });
+  assert.deepEqual([withUnscanned.status, withUnscanned.supplyBacking], ["deficit", "100"]);
+  assert.equal(reconcile({ ...hidden, vaultLocked: 120n, refundPending: 10n, unscannedDeposits: 10n }).status, "ok");
+  assert.equal(reconcile({ ...hidden, vaultLocked: 125n, refundPending: 10n, unscannedDeposits: 10n }).status, "surplus");
+});
+
+test("a deficit that alternates with healthy rounds still reaches the pause request; enough healthy rounds reset it", async () => {
+  const alerts = [];
+  const short = { locked: 90n, outstanding: 100n }, fine = { locked: 100n, outstanding: 100n };
+  const reconciler = new Reconciler({ source: source([short, fine, short, fine, fine, short]), alert: async (event) => { alerts.push(event.kind); }, confirmations: 2 });
+  for (let round = 0; round < 3; round += 1) await reconciler.runOnce();
+  assert.equal(alerts.filter((kind) => kind === "pause_request_dry_run").length, 1);
+  await reconciler.runOnce();
+  await reconciler.runOnce();
+  assert.equal(reconciler.consecutiveDeficits, 0);
+  await reconciler.runOnce();
+  assert.equal(reconciler.consecutiveDeficits, 1);
+  assert.equal(alerts.filter((kind) => kind === "pause_request_dry_run").length, 1);
+});
+
+test("the reconciler reads the coordinator store read-only and counts deposits above its checkpoint", async () => {
+  const { mkdtemp, rm } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { openRelayStoreReadOnly } = await import("../src/store.js");
+  const { createChainReconciliationSource } = await import("../src/reconciler-sources.js");
+  const dir = await mkdtemp(join(tmpdir(), "xitcoin-reconciler-store-"));
+  const path = join(dir, "relay.sqlite");
+  try {
+    assert.throws(() => openRelayStoreReadOnly(path));
+    const store = new RelayStore(path);
+    const blockHash = `0x${"11".repeat(32)}`;
+    store.observe({ sourceChain: "cronos", sourceRef: "aa".repeat(32), routeId: "r", blockHeight: 5, blockHash, payload: { amount: "7" } });
+    store.advanceCheckpoint("cronos", 5, blockHash);
+    const view = openRelayStoreReadOnly(path);
+    assert.throws(() => view.database.exec("CREATE TABLE intruder (x INTEGER)"), /readonly/);
+    view.close();
+    const ranges = [];
+    const source = createChainReconciliationSource({
+      cronos: { async vaultLocked() { return { amount: 117n, height: 9 }; }, async depositsBetween(from, to) { ranges.push([from, to]); return 10n; } },
+      xitcoin: { async chainOutstanding() { return { amount: 100n, height: 3 }; } },
+      openStore: () => openRelayStoreReadOnly(path) });
+    const report = await new Reconciler({ source, alert: async () => {} }).runOnce();
+    assert.deepEqual([report.status, report.lockedNotMinted, report.unscannedDeposits, report.supplyBacking], ["ok", "7", "10", "100"]);
+    assert.deepEqual(ranges, [[6, 9]]);
+    store.close();
+    const missing = createChainReconciliationSource({ cronos: { async vaultLocked() { return { amount: 1n, height: 9 }; } },
+      xitcoin: { async chainOutstanding() { return { amount: 1n, height: 3 }; } }, openStore: () => openRelayStoreReadOnly(join(dir, "none.sqlite")) });
+    const event = await new Reconciler({ source: missing, alert: async () => {} }).runOnce();
+    assert.deepEqual([event.kind, event.reason], ["reconciliation_unavailable", "relay_store_unavailable"]);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test("unscanned deposits are summed from agreeing vault logs in bounded ranges", async () => {
+  const { AbiCoder, Interface } = await import("ethers");
+  const { CronosRpcQuorum } = await import("../src/cronos-rpc.js");
+  const { createCronosVaultReader, UNSCANNED_WINDOW_BLOCKS } = await import("../src/reconciler-sources.js");
+  const vault = "0x00000000000000000000000000000000000000aa";
+  const topic = new Interface(["event Deposited(bytes32 indexed depositId,bytes32 indexed routeId,address indexed depositor,address recipient,uint256 amount,uint256 nonce)"]).getEvent("Deposited").topicHash;
+  const log = (block, amount) => ({ address: vault, topics: [topic, `0x${"01".repeat(32)}`, `0x${"02".repeat(32)}`, `0x${"00".repeat(12)}${"03".repeat(20)}`],
+    data: AbiCoder.defaultAbiCoder().encode(["address", "uint256", "uint256"], [`0x${"04".repeat(20)}`, amount, 1n]), removed: false,
+    logIndex: "0x0", transactionIndex: "0x0", transactionHash: `0x${"05".repeat(32)}`, blockHash: `0x${"06".repeat(32)}`, blockNumber: `0x${block.toString(16)}` });
+  const filters = [];
+  const fetchImpl = async (_url, { body }) => {
+    const call = JSON.parse(body);
+    filters.push(call.params[0]);
+    const from = Number(call.params[0].fromBlock), to = Number(call.params[0].toBlock);
+    const result = [log(60, 5n), log(120, 7n)].filter((item) => Number(item.blockNumber) >= from && Number(item.blockNumber) <= to);
+    return new Response(JSON.stringify({ jsonrpc: "2.0", id: call.id, result }));
+  };
+  const rpc = new CronosRpcQuorum({ urls: ["http://127.0.0.1:1", "http://127.0.0.1:2"], allowLoopbackHttp: true, fetchImpl });
+  const reader = createCronosVaultReader({ rpc, vault, vaultCodeHash: `0x${"12".repeat(32)}`, confirmations: 2 });
+  assert.equal(await reader.depositsBetween(10, 149), 12n);
+  assert.ok(filters.every((filter) => Number(filter.toBlock) - Number(filter.fromBlock) < 50 && filter.topics[0] === topic));
+  await assert.rejects(reader.depositsBetween(1, UNSCANNED_WINDOW_BLOCKS + 1), (error) => error.code === "coordinator_scan_lagging");
+});
+
+test("the operator records a reviewed refund on a failed transfer only", async () => {
+  const { mkdtemp, rm } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { runRelayStoreCli } = await import("../src/relay-store-cli.js");
+  const dir = await mkdtemp(join(tmpdir(), "xitcoin-relay-store-cli-"));
+  const path = join(dir, "relay.sqlite");
+  const output = [];
+  const io = { stdout: { write: (text) => output.push(text) }, stderr: { write: (text) => output.push(text) } };
+  try {
+    const store = new RelayStore(path);
+    const ref = "ab".repeat(32);
+    store.observe({ sourceChain: "cronos", sourceRef: ref, routeId: "r", blockHeight: 1, blockHash: `0x${"11".repeat(32)}`, payload: { amount: "5" } });
+    store.transition("cronos", ref, "finalized");
+    const args = ["record-refund", "--store", path, "--source-chain", "cronos", "--source-ref", `0x${ref}`, "--refund-tx", `0x${"cd".repeat(32)}`];
+    assert.equal(runRelayStoreCli(args, io), 1);
+    store.refuseTransfer("cronos", ref, { code: "amount_out_of_policy" });
+    assert.equal(runRelayStoreCli(args, io), 0);
+    assert.deepEqual(JSON.parse(output.at(-1)), { sourceChain: "cronos", sourceRef: ref, state: "failed",
+      error: JSON.stringify({ refused: "amount_out_of_policy" }), refundRef: `0x${"cd".repeat(32)}` });
+    assert.equal(inFlightFromStore(store).refundPending, 0n);
+    assert.equal(runRelayStoreCli(["record-refund", "--store", "relative.sqlite", ...args.slice(3)], io), 1);
+    store.close();
+  } finally { await rm(dir, { recursive: true, force: true }); }
 });

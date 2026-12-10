@@ -53,6 +53,15 @@ function reissueMarker(value) {
   return Object.freeze({ digest, destinationRef });
 }
 
+// Read-only view of the coordinator's RelayStore for the reconciler: no
+// schema change, no write, no WAL checkpoint. Opening fails if the file does
+// not exist; the caller treats that as an unavailable reading.
+export function openRelayStoreReadOnly(path, { busyTimeoutMs = RELAY_STORE_BUSY_TIMEOUT_MS } = {}) {
+  if (typeof path !== "string" || !path.startsWith("/")) throw new Error("relay store path must be absolute");
+  const database = new DatabaseSync(path, { readOnly: true, timeout: busyTimeoutMs });
+  return Object.freeze({ database, close() { database.close(); } });
+}
+
 export class RelayStore {
   constructor(path = ":memory:", { busyTimeoutMs = RELAY_STORE_BUSY_TIMEOUT_MS } = {}) {
     if (!Number.isSafeInteger(busyTimeoutMs) || busyTimeoutMs < 0 || busyTimeoutMs > 60_000) throw new Error("invalid RelayStore busy timeout");

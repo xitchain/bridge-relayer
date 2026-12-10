@@ -7,18 +7,27 @@
 //
 // Invariant (all amounts in atomic units, read at finalized heights):
 //
-//   vaultLocked = chainOutstanding + lockedNotMinted + burnedNotReleased + surplus
+//   vaultLocked = chainOutstanding + lockedNotMinted + burnedNotReleased
+//               + refundPending + unscannedDeposits + surplus
 //
-// lockedNotMinted:  Cronos deposits observed by the relayer that are still in
-//                   flight (observed, finalized, approved or submitted).
+// Every term but `surplus` is owed by the vault and is tracked explicitly:
+// lockedNotMinted:   Cronos deposits observed by the relayer that are still in
+//                    flight (observed, finalized, approved or submitted), at
+//                    or below the Cronos height read.
 // burnedNotReleased: Xitcoin burns still in flight towards Cronos.
-// surplus:          tokens sent to the vault outside deposit(), a deposit the
-//                   relayer never observed, or a deposit marked failed because
-//                   it can never mint (for example above the chain's limits or
-//                   to a blocked module account) until it is refunded.
+// refundPending:     failed transfers (a deposit that can never mint, a burn
+//                    that can never be released) whose reviewed refund is not
+//                    recorded yet (RelayStore `refund_ref`): still owed.
+// unscannedDeposits: deposits in Cronos blocks above the coordinator's
+//                    checkpoint, up to the height read: locked, not yet seen.
+// surplus:           only tokens sent to the vault outside deposit().
 //
-// A negative difference (deficit) means native XTC is not fully backed and is
-// critical. A positive difference (surplus) is reported as a warning only.
+// The backing of the minted supply is what remains after every owed term:
+// vaultLocked - (lockedNotMinted + burnedNotReleased + refundPending +
+// unscannedDeposits). Below chainOutstanding it is a deficit (critical), even
+// when the vault's total is higher than the outstanding supply: a refund
+// pending or an unscanned deposit can never hide an unbacked mint. A positive
+// difference (surplus) is reported as a warning only.
 
 export const RECONCILER_MODES = Object.freeze(["dry_run", "request_pause"]);
 
@@ -40,7 +49,11 @@ export class ReconciliationSource {
   async vaultLocked() { throw new Error("vaultLocked must be implemented"); }
   /** @returns {Promise<{ amount: bigint|string, height: number, dailyUsage?: object }>} bridge outstanding_amount */
   async chainOutstanding() { throw new Error("chainOutstanding must be implemented"); }
-  /** @returns {Promise<{ lockedNotMinted: bigint|string, burnedNotReleased: bigint|string }>} */
+  /**
+   * @param {{ cronosHeight: number }} at the Cronos height the vault was read at
+   * @returns {Promise<{ lockedNotMinted: bigint|string, burnedNotReleased: bigint|string,
+   *   refundPending?: bigint|string, unscannedDeposits?: bigint|string }>}
+   */
   async inFlight() { throw new Error("inFlight must be implemented"); }
 }
 
@@ -56,32 +69,44 @@ export function decodeOutstandingAmount(value) {
   return bytes.length === 0 ? 0n : BigInt(`0x${bytes.toString("hex")}`);
 }
 
-// In-flight totals from the coordinator store. Inbound rows are keyed by the
-// Cronos depositId, outbound rows by the Xitcoin burn request ID. Failed rows
-// are not in flight; a failed deposit therefore shows as surplus (a warning),
-// never as a deficit.
-export function inFlightFromStore(store) {
+// In-flight and refund-pending totals from the coordinator store. Inbound rows
+// are keyed by the Cronos depositId, outbound rows by the Xitcoin burn request
+// ID. A Cronos row above `cronosHeight` (the height the vault was read at) is
+// not in that balance yet and is left out. Failed rows are owed until their
+// refund is recorded.
+export function inFlightFromStore(store, { cronosHeight = null } = {}) {
+  if (cronosHeight !== null && (!Number.isSafeInteger(cronosHeight) || cronosHeight < 0)) throw new Error("invalid Cronos height");
   let lockedNotMinted = 0n;
   let burnedNotReleased = 0n;
+  let refundPending = 0n;
+  const columns = new Set(store.database.prepare("PRAGMA table_info(transfers)").all().map((column) => column.name));
+  const refund = columns.has("refund_ref") ? "refund_ref" : "NULL";
   const rows = store.database.prepare(
-    "SELECT source_chain, source_ref, state, payload FROM transfers WHERE state NOT IN ('completed', 'reorged', 'failed')",
+    `SELECT source_chain, state, block_height, payload, ${refund} AS refund_ref FROM transfers WHERE state NOT IN ('completed', 'reorged')`,
   ).all();
   for (const row of rows) {
     const value = amount(JSON.parse(row.payload).amount, "stored transfer amount");
+    if (!["cronos", "xitcoin"].includes(row.source_chain)) throw new Error("unknown source chain in store");
+    if (row.source_chain === "cronos" && cronosHeight !== null && row.block_height > cronosHeight) continue;
+    if (row.state === "failed") { if (row.refund_ref === null) refundPending += value; continue; }
     if (row.source_chain === "cronos") lockedNotMinted += value;
-    else if (row.source_chain === "xitcoin") burnedNotReleased += value;
-    else throw new Error("unknown source chain in store");
+    else burnedNotReleased += value;
   }
-  return Object.freeze({ lockedNotMinted, burnedNotReleased });
+  const checkpoint = store.database.prepare("SELECT block_height FROM checkpoints WHERE source_chain = 'cronos'").get();
+  return Object.freeze({ lockedNotMinted, burnedNotReleased, refundPending, cronosCheckpoint: checkpoint ? checkpoint.block_height : null });
 }
 
-export function reconcile({ vaultLocked, chainOutstanding, lockedNotMinted, burnedNotReleased, tolerance = 0n }) {
+export function reconcile({ vaultLocked, chainOutstanding, lockedNotMinted, burnedNotReleased, refundPending = 0n,
+  unscannedDeposits = 0n, tolerance = 0n }) {
   const locked = amount(vaultLocked, "vault locked amount");
   const outstanding = amount(chainOutstanding, "chain outstanding amount");
   const pendingIn = amount(lockedNotMinted, "locked-not-minted amount");
   const pendingOut = amount(burnedNotReleased, "burned-not-released amount");
+  const refunds = amount(refundPending, "refund-pending amount");
+  const unscanned = amount(unscannedDeposits, "unscanned deposit amount");
   const allowed = amount(tolerance, "tolerance");
-  const expected = outstanding + pendingIn + pendingOut;
+  const owedOutsideSupply = pendingIn + pendingOut + refunds + unscanned;
+  const expected = outstanding + owedOutsideSupply;
   const difference = locked - expected;
   let status = "ok";
   if (difference < -allowed) status = "deficit";
@@ -92,6 +117,10 @@ export function reconcile({ vaultLocked, chainOutstanding, lockedNotMinted, burn
     chainOutstanding: outstanding.toString(),
     lockedNotMinted: pendingIn.toString(),
     burnedNotReleased: pendingOut.toString(),
+    refundPending: refunds.toString(),
+    unscannedDeposits: unscanned.toString(),
+    // What backs the minted supply once every other owed amount is set aside.
+    supplyBacking: (locked - owedOutsideSupply).toString(),
     expectedLocked: expected.toString(),
     difference: difference.toString(),
     tolerance: allowed.toString(),
@@ -134,18 +163,19 @@ export class Reconciler {
     this.tolerance = amount(tolerance, "tolerance");
     this.confirmations = rounds;
     this.consecutiveDeficits = 0;
+    this.healthyRounds = 0;
     this.pauseRequested = false;
   }
 
   async runOnce({ nowUnix = Math.floor(Date.now() / 1000) } = {}) {
     let report;
     try {
-      const [vault, chain, pending] = await Promise.all([
-        this.source.vaultLocked(), this.source.chainOutstanding(), this.source.inFlight(),
-      ]);
+      const [vault, chain] = await Promise.all([this.source.vaultLocked(), this.source.chainOutstanding()]);
+      const pending = await this.source.inFlight({ cronosHeight: vault.height });
       report = reconcile({
         vaultLocked: vault.amount, chainOutstanding: chain.amount,
         lockedNotMinted: pending.lockedNotMinted, burnedNotReleased: pending.burnedNotReleased,
+        refundPending: pending.refundPending ?? 0n, unscannedDeposits: pending.unscannedDeposits ?? 0n,
         tolerance: this.tolerance,
       });
       report = Object.freeze({ ...report, cronosHeight: vault.height, xitcoinHeight: chain.height,
@@ -161,13 +191,19 @@ export class Reconciler {
       return event;
     }
 
+    // A deficit count resets only after `confirmations` healthy rounds in a
+    // row: a deficit that comes and goes still reaches the pause request.
     if (report.status !== "deficit") {
-      this.consecutiveDeficits = 0;
-      this.pauseRequested = false;
+      this.healthyRounds += 1;
+      if (this.healthyRounds >= this.confirmations) {
+        this.consecutiveDeficits = 0;
+        this.pauseRequested = false;
+      }
       if (report.status === "surplus") await this.alert(Object.freeze({ severity: "warning", kind: "reconciliation_surplus", report }));
       return report;
     }
 
+    this.healthyRounds = 0;
     this.consecutiveDeficits += 1;
     await this.alert(Object.freeze({ severity: "critical", kind: "reconciliation_deficit", consecutive: this.consecutiveDeficits, report }));
     if (this.consecutiveDeficits >= this.confirmations && !this.pauseRequested) {

@@ -157,8 +157,18 @@ the chain limits), but a deposit that is already locked follows this procedure:
    depositId)`, which cannot collide with a chain burn request ID. The signer
    service cannot produce this signature (it only signs releases backed by a
    finalized Xitcoin burn), so the refund is a manual, reviewed signing step
-   outside the service. Mark the coordinator row `failed` with the refund
-   reference. Accounting stays balanced because the deposit was never minted.
+   outside the service. The coordinator row must be `failed` (a deposit the
+   signers' policy refuses already is); once the refund transaction is final,
+   record it as the coordinator's identity:
+
+   ```sh
+   npm run coordinator:refund -- --store /var/lib/xitcoin-bridge/coordinator/relay.sqlite \
+     --source-chain cronos --source-ref 0x<depositId> --refund-tx 0x<release transaction>
+   ```
+
+   Until then the reconciler counts the deposit as owed (`refundPending`), so
+   a refund executed but not recorded shows as a deficit. Failed rows from
+   before this release that were already refunded need the same record.
    A submitter `rejected` row (an invalid recipient) is handled the same way:
    it is never re-issued and nothing automates the refund.
 
@@ -171,8 +181,25 @@ before burning, because the vault refuses to release to them.
 `outstanding_amount` plus in-flight transfers from the coordinator store:
 
 ```text
-vault locked = chain outstanding + deposits in flight + burns in flight + surplus
+vault locked = chain outstanding + deposits in flight + burns in flight
+             + refunds pending + unscanned deposits + surplus
 ```
+
+Every term but `surplus` is owed and is tracked explicitly: deposits in
+flight up to the Cronos height read, burns in flight, failed transfers whose
+refund is not recorded yet (`refundPending`), and deposits in Cronos blocks
+above the coordinator's checkpoint up to the height read
+(`unscannedDeposits`, summed from the vault's `Deposited` logs in ranges of
+50 blocks; more than 2,000 blocks behind is `coordinator_scan_lagging`,
+unavailable). `supplyBacking` (vault locked minus every owed term other than
+the outstanding supply) below `chainOutstanding` is a deficit even when the
+vault holds more than the outstanding supply: a refund pending or an
+unscanned deposit never hides an unbacked mint. The deficit count resets only
+after `deficitRounds` healthy rounds in a row, so a deficit that comes and
+goes still reaches the pause request. The reconciler opens the coordinator
+store read-only for each round (no schema change, no write; an unreadable
+store is `relay_store_unavailable`) and its unit has no write access to the
+coordinator directory.
 
 What exists: the comparison, alerts, a pause request after a configurable
 number of consecutive deficits, and the two read-only chain readers behind
@@ -203,7 +230,7 @@ alert in the journal, and the last round in `statusPath` for health checks.
 It holds no key. Its only mode is `dry_run`, which only alerts
 (`pause_request_dry_run`); the guardian must still sign and submit any pause on
 each chain. A
-surplus (for example a donated or refunded-pending deposit) is a warning only.
+surplus (tokens sent to the vault outside `deposit()`) is a warning only.
 
 A failed read is never evidence of a deficit; it neither counts towards nor
 resets the consecutive-deficit count, and it never requests a pause:

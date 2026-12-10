@@ -1,9 +1,9 @@
-import { Interface, getAddress, keccak256 } from "ethers";
+import { AbiCoder, Interface, getAddress, keccak256 } from "ethers";
 
 import { CronosRpcQuorum } from "./cronos-rpc.js";
 import { XITCOIN_TESTNET_ROUTE_ID } from "./protocol.js";
 import { inFlightFromStore } from "./reconciler.js";
-import { RelayStore } from "./store.js";
+import { RelayStore, openRelayStoreReadOnly } from "./store.js";
 import { XitcoinRpcQuorum } from "./xitcoin-rpc.js";
 import { nodeFetch } from "./node-fetch.js";
 
@@ -41,6 +41,15 @@ const EMPTY_CODE_HASH = "0xc5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad
 const VAULT = new Interface(["function availableLiquidity() view returns (uint256)"]);
 const LIQUIDITY = Object.freeze({ data: VAULT.encodeFunctionData("availableLiquidity") });
 const stable = (value) => JSON.stringify(value);
+const DEPOSITED = new Interface([
+  "event Deposited(bytes32 indexed depositId,bytes32 indexed routeId,address indexed depositor,address recipient,uint256 amount,uint256 nonce)",
+]).getEvent("Deposited").topicHash;
+// Unscanned deposits are summed from the vault's own Deposited logs in small
+// block ranges (each answer is bounded to 16 logs by the quorum transport).
+// A coordinator further behind than this cannot be accounted for exactly:
+// the round is unavailable, never a deficit.
+export const UNSCANNED_WINDOW_BLOCKS = 2_000;
+const UNSCANNED_CHUNK_BLOCKS = 50;
 
 function classify(error, chain) {
   if (error instanceof ReconciliationReadError) return error;
@@ -88,6 +97,24 @@ export function createCronosVaultReader({ rpc, vault, vaultCodeHash, confirmatio
         return Object.freeze({ amount, height, blockHash: block.hash, blockTime: block.timestamp });
       } catch (error) { throw classify(error, "cronos"); }
     },
+    // Sum of the vault's deposits in blocks [from, to], every origin agreeing.
+    async depositsBetween(from, to) {
+      try {
+        if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from < 1 || to < from) throw new ReconciliationReadError("unavailable", "cronos_invalid_range");
+        if (to - from + 1 > UNSCANNED_WINDOW_BLOCKS) throw new ReconciliationReadError("unavailable", "coordinator_scan_lagging");
+        let total = 0n;
+        for (let start = from; start <= to; start += UNSCANNED_CHUNK_BLOCKS) {
+          const end = Math.min(to, start + UNSCANNED_CHUNK_BLOCKS - 1);
+          const logs = await rpc.logs({ address: target, topics: [DEPOSITED], fromBlock: `0x${start.toString(16)}`, toBlock: `0x${end.toString(16)}` });
+          for (const log of logs) {
+            if (log.removed || log.address !== target.toLowerCase() || log.topics[0] !== DEPOSITED) throw new ReconciliationReadError("unavailable", "cronos_invalid_deposit_log");
+            const [, value] = AbiCoder.defaultAbiCoder().decode(["address", "uint256", "uint256"], log.data);
+            total += value;
+          }
+        }
+        return total;
+      } catch (error) { throw classify(error, "cronos"); }
+    },
   });
 }
 
@@ -115,17 +142,38 @@ export function createXitcoinBridgeReader({ rpc, routeId = XITCOIN_TESTNET_ROUTE
   });
 }
 
-// A complete ReconciliationSource: the two chain readers above and the
-// in-flight totals of the coordinator store.
-export function createChainReconciliationSource({ cronos, xitcoin, store }) {
+// A complete ReconciliationSource: the two chain readers above and the owed
+// totals of the coordinator store (a RelayStore, or `openStore` returning a
+// read-only view that is opened and closed for each round). Deposits above
+// the coordinator's Cronos checkpoint, up to the height the vault was read
+// at, are read from the vault's logs. Without a checkpoint nothing was
+// scanned yet and none are counted (any such deposit shows as surplus).
+export function createChainReconciliationSource({ cronos, xitcoin, store, openStore }) {
   if (!cronos || typeof cronos.vaultLocked !== "function" || !xitcoin || typeof xitcoin.chainOutstanding !== "function") {
     throw new Error("Cronos and Xitcoin readers are required");
   }
-  if (!(store instanceof RelayStore)) throw new Error("the coordinator store is required");
+  if (!(store instanceof RelayStore) && typeof openStore !== "function") throw new Error("the coordinator store is required");
   return Object.freeze({
     vaultLocked: () => cronos.vaultLocked(),
     chainOutstanding: () => xitcoin.chainOutstanding(),
-    async inFlight() { return inFlightFromStore(store); },
+    async inFlight({ cronosHeight = null } = {}) {
+      let view;
+      let pending;
+      try {
+        view = store ?? openStore();
+        pending = inFlightFromStore(view, { cronosHeight });
+      } catch (error) {
+        throw error instanceof ReconciliationReadError ? error : new ReconciliationReadError("unavailable", "relay_store_unavailable");
+      } finally {
+        if (!store) try { view?.close(); } catch { /* Read-only view. */ }
+      }
+      let unscannedDeposits = 0n;
+      if (cronosHeight !== null && pending.cronosCheckpoint !== null && pending.cronosCheckpoint < cronosHeight) {
+        if (typeof cronos.depositsBetween !== "function") throw new ReconciliationReadError("unavailable", "coordinator_scan_lagging");
+        unscannedDeposits = await cronos.depositsBetween(pending.cronosCheckpoint + 1, cronosHeight);
+      }
+      return Object.freeze({ ...pending, unscannedDeposits });
+    },
   });
 }
 
@@ -133,11 +181,12 @@ export function createChainReconciliationSource({ cronos, xitcoin, store }) {
 // origins (at least two per chain; Xitcoin origins pair one operator's
 // CometBFT RPC with its REST API).
 export function connectReconciliationSource({ cronosRpcUrls, xitcoinOrigins, vault, vaultCodeHash, confirmations, routeId,
-  store, allowLoopbackHttp = false, fetchImpl = nodeFetch }) {
+  store, storePath, allowLoopbackHttp = false, fetchImpl = nodeFetch }) {
   return createChainReconciliationSource({
     cronos: createCronosVaultReader({ rpc: new CronosRpcQuorum({ urls: cronosRpcUrls, allowLoopbackHttp, fetchImpl }),
       vault, vaultCodeHash, confirmations }),
     xitcoin: createXitcoinBridgeReader({ rpc: new XitcoinRpcQuorum({ origins: xitcoinOrigins, allowLoopbackHttp, fetchImpl }), routeId }),
     store,
+    openStore: store ? undefined : () => openRelayStoreReadOnly(storePath),
   });
 }

@@ -15,6 +15,7 @@
     "signer:start": "node src/signer-cli.js",
     "signer:journal": "node src/signer-journal-cli.js",
     "coordinator:start": "node src/coordinator-cli.js",
+    "coordinator:refund": "node src/relay-store-cli.js record-refund",
     "submitter:check": "node src/submitter-cli.js check",
     "submitter:start": "node src/submitter-cli.js start"
   },
