@@ -2,6 +2,7 @@ import { isAbsolute, join } from "node:path";
 
 import { RemoteSignerClient } from "./approvals.js";
 import { createBearerCredentialHeader } from "./secure-keystore.js";
+import { nodeFetch } from "./node-fetch.js";
 
 function credentialDirectory(value) {
   const directory = String(value ?? "");
@@ -34,7 +35,7 @@ export async function createCredentialedSignerClients({
   expectedOwnerUid = 0,
   loadHeader = createBearerCredentialHeader,
   clientFactory = (options) => new RemoteSignerClient(options),
-  fetchImpl = globalThis.fetch,
+  fetchImpl = nodeFetch,
 }) {
   if (typeof loadHeader !== "function" || typeof clientFactory !== "function") {
     throw new Error("coordinator transport dependencies are required");

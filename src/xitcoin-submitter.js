@@ -21,6 +21,7 @@ import { CronosFinalizedWatcher } from "./watchers.js";
 import { XitcoinRpcDisagreement, XitcoinRpcInvalid, XitcoinRpcQuorum } from "./xitcoin-rpc.js";
 import { XITCOIN_TESTNET_CHAIN_ID, accountOfPublicKey, assembleSimulationTx, assembleTxRaw, buildXitcoinSignDoc, cosmosSignature,
   decodeXitcoinTransaction, encodeSubmitAttestation, sameSignedContent, signedContent, verifyXitcoinSignature } from "./xitcoin-transaction.js";
+import { nodeFetch } from "./node-fetch.js";
 
 // Xitcoin testnet (xitcoin-testnet-v2-1) destination adapter for the durable
 // engine: one signed Cosmos transaction carrying MsgSubmitAttestation per
@@ -636,7 +637,7 @@ const delay = (ms, signal) => new Promise((resolve) => {
   signal?.addEventListener?.("abort", done, { once: true });
 });
 
-export async function buildXitcoinSubmitterRuntime(manifest, { credentialsDirectory, fetchImpl = globalThis.fetch,
+export async function buildXitcoinSubmitterRuntime(manifest, { credentialsDirectory, fetchImpl = nodeFetch,
   loadSigner = createEncryptedKeystoreDigestSigner, makeLedger = (path, binding) => new BroadcastLedger(path, binding),
   makeStore = openExistingRelayStore, boundary = async () => {}, now = Date.now,
   log = (report) => process.stdout.write(`${JSON.stringify(report)}\n`) } = {}) {

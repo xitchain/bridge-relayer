@@ -18,6 +18,7 @@ import { createOutboundSourceVerifier } from "./source-verification.js";
 import { RelayStore, isRelayStoreBusy } from "./store.js";
 import { validateCronosTestnetManifest } from "./submitter-manifest.js";
 import { XitcoinFinalizedWatcher } from "./watchers.js";
+import { nodeFetch } from "./node-fetch.js";
 
 // Cronos testnet (chain ID 338) destination adapter for the durable engine.
 // Every decision comes from bounded reads that must agree across independent
@@ -659,7 +660,7 @@ const delay = (ms, signal) => new Promise((resolve) => {
   signal?.addEventListener?.("abort", done, { once: true });
 });
 
-export async function buildCronosSubmitterRuntime(manifest, { credentialsDirectory, fetchImpl = globalThis.fetch,
+export async function buildCronosSubmitterRuntime(manifest, { credentialsDirectory, fetchImpl = nodeFetch,
   loadSigner = createEncryptedKeystoreDigestSigner, makeLedger = (path, binding) => new BroadcastLedger(path, binding),
   makeStore = openExistingRelayStore, boundary = async () => {}, now = Date.now,
   log = (report) => process.stdout.write(`${JSON.stringify(report)}\n`) } = {}) {

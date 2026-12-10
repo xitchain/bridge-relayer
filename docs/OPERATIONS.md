@@ -172,11 +172,14 @@ independent origins per chain, and hold no key:
   the daily usage's block time must equal that block's time. The report
   carries the daily usage (`xitcoinDailyUsage`) for information.
 
-In-flight amounts come from the coordinator store (`inFlightFromStore`). What
-does not exist: a scheduler or service unit, and any automatic pause. The
-default mode is `dry_run`, which only alerts (`pause_request_dry_run`). In
-`request_pause` mode the reconciler calls an injected hook with a structured
-request; the guardian must still sign and submit the pause on each chain. A
+In-flight amounts come from the coordinator store (`inFlightFromStore`).
+`src/reconciler-cli.js` runs the comparison every `intervalSeconds` as the
+`xitcoin-bridge-reconciler` service (`ops/systemd/xitcoin-bridge-reconciler.service`,
+config `/etc/xitcoin-bridge/reconciler.json`): one JSON line per round and per
+alert in the journal, and the last round in `statusPath` for health checks.
+It holds no key. Its only mode is `dry_run`, which only alerts
+(`pause_request_dry_run`); the guardian must still sign and submit any pause on
+each chain. A
 surplus (for example a donated or refunded-pending deposit) is a warning only.
 
 A failed read is never evidence of a deficit; it neither counts towards nor

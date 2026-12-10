@@ -1,0 +1,44 @@
+[Unit]
+Description=Xitcoin bridge reconciler (vault locked = chain outstanding + in flight)
+After=network-online.target xitcoin-bridge-coordinator.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=xitcoin-bridge-reconciler
+Group=xitcoin-bridge-reconciler
+SupplementaryGroups=xitcoin-bridge-relay
+UMask=0027
+LimitCORE=0
+WorkingDirectory=/opt/xitcoin-bridge-relayer/current
+ExecStart=/opt/xitcoin-bridge-node/24.19.0/bin/node --jitless /opt/xitcoin-bridge-relayer/current/src/reconciler-cli.js /etc/xitcoin-bridge/reconciler.json
+Restart=on-failure
+RestartSec=30
+StateDirectory=xitcoin-bridge/reconciler
+StateDirectoryMode=0750
+NoNewPrivileges=true
+PrivateDevices=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectClock=true
+ProtectHostname=true
+ProtectKernelLogs=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+ProtectProc=invisible
+ProcSubset=pid
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallArchitectures=native
+ReadWritePaths=/var/lib/xitcoin-bridge/reconciler /var/lib/xitcoin-bridge/coordinator
+
+[Install]
+WantedBy=multi-user.target

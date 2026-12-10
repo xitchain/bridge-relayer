@@ -1,5 +1,6 @@
 import { types } from "node:util";
 import { readBoundedText, withDeadline } from "./bounded-response.js";
+import { nodeFetch } from "./node-fetch.js";
 
 // Bounded HTTP/JSON-RPC transport for destination adapters. One overall deadline
 // covers connection, headers and every body read; streamed bytes are counted
@@ -52,7 +53,7 @@ function limits(timeoutMs, maxBytes) {
 }
 
 export async function boundedRequest(url, { method = "GET", body, timeoutMs = 10_000, maxBytes = 1_048_576,
-  fetchImpl = globalThis.fetch, signal, headers = {} } = {}) {
+  fetchImpl = nodeFetch, signal, headers = {} } = {}) {
   limits(timeoutMs, maxBytes);
   if (!(url instanceof URL) || typeof fetchImpl !== "function" || !["GET", "POST"].includes(method)
       || (method === "POST" && (typeof body !== "string" || Buffer.byteLength(body) > TRANSPORT_LIMITS.maxRequestBytes))
@@ -125,7 +126,7 @@ export class BoundedJsonRpcClient {
   #fetch;
   #id = 0;
 
-  constructor({ url, allowLoopbackHttp = false, timeoutMs = 10_000, maxBytes = 1_048_576, fetchImpl = globalThis.fetch }) {
+  constructor({ url, allowLoopbackHttp = false, timeoutMs = 10_000, maxBytes = 1_048_576, fetchImpl = nodeFetch }) {
     limits(timeoutMs, maxBytes);
     if (typeof fetchImpl !== "function") throw new TransportError("invalid_request");
     this.#url = endpoint(url, { allowLoopbackHttp });
@@ -157,7 +158,7 @@ export class BoundedJsonRpcClient {
 
 // Adapter for CometBftHttpClient's injected fetch: the body is fully bounded
 // before the client sees it, so its JSON parsing never handles unbounded input.
-export function createBoundedGetFetch({ timeoutMs = 10_000, maxBytes = 4 * 1024 * 1024, fetchImpl = globalThis.fetch } = {}) {
+export function createBoundedGetFetch({ timeoutMs = 10_000, maxBytes = 4 * 1024 * 1024, fetchImpl = nodeFetch } = {}) {
   limits(timeoutMs, maxBytes);
   if (typeof fetchImpl !== "function") throw new TransportError("invalid_request");
   return async function boundedGet(target, options = {}) {

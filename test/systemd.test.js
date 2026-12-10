@@ -8,6 +8,7 @@ const units = [
   "xitcoin-bridge-submitter@.service",
   "xitcoin-bridge-submitter-cronos-testnet.service",
   "xitcoin-bridge-submitter-xitcoin-testnet.service",
+  "xitcoin-bridge-reconciler.service",
 ];
 
 test("runs every Node runtime without JIT under executable-memory denial", async () => {
