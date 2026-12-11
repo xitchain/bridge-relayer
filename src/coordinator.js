@@ -5,9 +5,12 @@ import {
   approvalContentHash,
   approvalSourceKey,
   buildApprovalRequest,
+  ApprovalQuorumError,
   collectApprovalQuorum,
 } from "./approvals.js";
 import { DIRECTION_INBOUND, DIRECTION_OUTBOUND, normalizeBytes32, validateChainId, validateRouteId } from "./protocol.js";
+import { isPermanentRefusal, refusalCodeOf } from "./refusals.js";
+import { authorizeSignerRequest, createSignerPolicy } from "./signer-service.js";
 export { submitApprovedTransfer } from "./submission.js";
 
 function height(value, label) {
@@ -173,27 +176,56 @@ async function retirement(verifyRetired, request, previousDeadlineUnix) {
 // example leaked signatures used before the deadline), the transfer is never
 // re-issued: it is flagged for its destination submitter, which completes it
 // from the verified release by that other transaction (released elsewhere).
+function reissueError(code) {
+  const error = new Error(code);
+  error.code = code;
+  return error;
+}
+
+// The error's own stable code (lowercase words, at most 64 characters), or
+// the given fallback.
+function reissueCode(error, fallback) {
+  try {
+    const descriptor = error && typeof error === "object" ? Object.getOwnPropertyDescriptor(error, "code") : undefined;
+    const value = descriptor && "value" in descriptor ? descriptor.value : undefined;
+    return typeof value === "string" && /^[a-z][a-z0-9_]{0,63}$/.test(value) ? value : fallback;
+  } catch { return fallback; }
+}
+
 export async function returnExpiredApprovals({ store, build, nowUnix, windowSeconds, graceSeconds = APPROVAL_REISSUE_GRACE_SECONDS,
   verifyRetired, limit = 100 }) {
   let returned = 0, processed = 0;
   const waiting = [];
+  const failed = [];
+  // Each re-issue stands alone: one that fails (a mismatching persisted
+  // request, a store conflict, an unexpected verifier error) is reported with
+  // a stable code and never stops the others or the approval cycle.
   for (const transfer of store.reissueRequests({ limit })) {
-    if (transfer.processed_elsewhere !== null) { waiting.push("awaiting_release_elsewhere"); continue; }
-    const previous = store.approvalRequest(transfer.source_chain, transfer.source_ref);
-    if (!previous || previous.deadlineUnix + graceSeconds >= nowUnix) { waiting.push("approval_reissue_grace"); continue; }
-    const next = build(transfer, nowUnix + windowSeconds);
-    if (approvalSourceKey(next) !== approvalSourceKey(previous) || approvalContentHash(next) !== approvalContentHash(previous)) {
-      throw new Error("re-issued approval request does not match the persisted source event");
+    try {
+      if (transfer.processed_elsewhere !== null) { waiting.push("awaiting_release_elsewhere"); continue; }
+      const previous = store.approvalRequest(transfer.source_chain, transfer.source_ref);
+      if (!previous || previous.deadlineUnix + graceSeconds >= nowUnix) { waiting.push("approval_reissue_grace"); continue; }
+      let next;
+      try { next = build(transfer, nowUnix + windowSeconds); } catch { throw reissueError("reissue_request_invalid"); }
+      if (approvalSourceKey(next) !== approvalSourceKey(previous) || approvalContentHash(next) !== approvalContentHash(previous)) {
+        throw reissueError("reissue_source_mismatch");
+      }
+      let retired;
+      try { retired = await retirement(verifyRetired, next, previous.deadlineUnix); } catch (error) { throw reissueError(reissueCode(error, "reissue_retirement_failed")); }
+      if (retired.wait === "transfer_processed") {
+        if (store.markProcessedElsewhere(transfer.source_chain, transfer.source_ref, { digest: previous.digest })) processed += 1;
+      }
+      if (retired.wait) { waiting.push(retired.wait); continue; }
+      try { store.returnForReissue(transfer.source_chain, transfer.source_ref, previous, next, { nowUnix }); } catch { throw reissueError("reissue_store_conflict"); }
+      returned += 1;
+    } catch (error) {
+      // Only a stable code leaves: never the error's message.
+      const code = reissueCode(error, "reissue_failed");
+      waiting.push("reissue_failed");
+      failed.push(Object.freeze({ sourceChain: transfer.source_chain, sourceRef: transfer.source_ref, code }));
     }
-    const retired = await retirement(verifyRetired, next, previous.deadlineUnix);
-    if (retired.wait === "transfer_processed") {
-      if (store.markProcessedElsewhere(transfer.source_chain, transfer.source_ref, { digest: previous.digest })) processed += 1;
-    }
-    if (retired.wait) { waiting.push(retired.wait); continue; }
-    store.returnForReissue(transfer.source_chain, transfer.source_ref, previous, next, { nowUnix });
-    returned += 1;
   }
-  return Object.freeze({ returned, processedElsewhere: processed, waiting: Object.freeze(waiting) });
+  return Object.freeze({ returned, processedElsewhere: processed, waiting: Object.freeze(waiting), failed: Object.freeze(failed) });
 }
 
 export async function scanFinalizedBatch({ watcher, store, sourceChain, startHeight = 1, maxBatch = 100 }) {
@@ -210,15 +242,36 @@ export async function scanFinalizedBatch({ watcher, store, sourceChain, startHei
   for (const record of events) {
     if (record.sourceChain !== sourceChain) throw new FinalityViolation("watcher returned the wrong source chain");
     await watcher.verifyCanonicalEvent(record);
-    const current = store.observe(record);
-    if (current.state === "observed") store.transition(sourceChain, record.sourceRef, "finalized");
   }
   const canonical = await watcher.canonicalBlock(to);
   if (Number(canonical.height ?? canonical.number) !== to) {
     throw new FinalityViolation("checkpoint block height mismatch");
   }
-  store.advanceCheckpoint(sourceChain, to, canonical.hash);
+  // The rows of the range and its checkpoint are written in one transaction:
+  // a crash never leaves rows above the checkpoint (the reconciler counts the
+  // vault's deposits above the checkpoint as unscanned).
+  store.commitScan(sourceChain, events, to, canonical.hash);
   return { from, to, observed: events.length, idle: false };
+}
+
+// Backoff after a failed approval round that may clear by itself: 15 s,
+// doubling, at most 5 minutes. Only that transfer waits.
+export const APPROVAL_BACKOFF_BASE_SECONDS = 15;
+export const APPROVAL_BACKOFF_MAX_SECONDS = 300;
+
+export function approvalBackoffSeconds(attempts) {
+  const count = Math.max(1, Math.min(Number.isSafeInteger(attempts) ? attempts : 1, 16));
+  return Math.min(APPROVAL_BACKOFF_BASE_SECONDS * 2 ** (count - 1), APPROVAL_BACKOFF_MAX_SECONDS);
+}
+
+// One failed transfer, by stable code only. Permanent: the coordinator's own
+// policy check (the signers' rules) or enough signer refusals under a
+// permanent rule that no quorum is possible. Everything else is retried.
+function approvalFailure(error) {
+  const refusal = refusalCodeOf(error);
+  if (refusal) return Object.freeze({ permanent: isPermanentRefusal(refusal), code: refusal });
+  if (error instanceof ApprovalQuorumError) return Object.freeze({ permanent: error.permanent, code: error.reason });
+  return Object.freeze({ permanent: false, code: "approval_failed" });
 }
 
 export async function runApprovalOnlyCycle({
@@ -232,6 +285,7 @@ export async function runApprovalOnlyCycle({
   cronosChainId,
   cronosVault,
   xitcoinChainId,
+  maximumAmount,
   signerSetVersion = 1,
   approvalWindowSeconds = 300,
   nowUnix = Math.floor(Date.now() / 1000),
@@ -246,6 +300,10 @@ export async function runApprovalOnlyCycle({
   const limit = positiveInteger(maximumApprovals, "maximum approvals per cycle");
   if (window > 900) throw new Error("approval window exceeds coordinator limit");
   if (limit > 100) throw new Error("approval cycle exceeds bounded transfer limit");
+  // The signers' own policy (signer-service.js), with the same pinned route,
+  // chains, vault and amount ceiling: a transfer it refuses is never sent.
+  const policy = createSignerPolicy({ routeIds: [validateRouteId(routeId)], cronosChainIds: [cronosChainId],
+    xitcoinChainIds: [xitcoinChainId], cronosVaults: [cronosVault], maximumAmount, maximumDeadlineSeconds: window });
 
   const scans = {
     cronos: await scanFinalizedBatch({ watcher: cronosWatcher, store, sourceChain: "cronos", startHeight: startHeights.cronos, maxBatch }),
@@ -254,37 +312,62 @@ export async function runApprovalOnlyCycle({
   const build = (transfer, deadlineUnix) => buildTransferApprovalRequest({ transfer: { ...transfer, state: "finalized" },
     routeId, cronosRouteId, cronosChainId, cronosVault, xitcoinChainId, signerSetVersion, deadlineUnix });
   const returns = await returnExpiredApprovals({ store, build, nowUnix: now, windowSeconds: window, verifyRetired, limit });
-  const finalized = store.pending().filter((transfer) => transfer.state === "finalized").slice(0, limit);
+  const finalized = store.approvalCandidates({ nowUnix: now, limit });
   const results = [];
+  const refused = [];
+  const deferred = [];
   const reissueWaiting = [...returns.waiting];
   let waiting = 0;
+  // Each transfer stands alone: a refusal or a failure is recorded on its own
+  // row and never stops the transfers behind it.
   for (const transfer of finalized) {
-    const current = await currentApprovalRequest({
-      store, transfer, nowUnix: now, windowSeconds: window, verifyRetired,
-      build: (deadlineUnix) => build(transfer, deadlineUnix),
-    });
-    if (current.wait) { waiting += 1; reissueWaiting.push(current.wait); continue; }
-    const request = current.request;
-    results.push(await approveFinalizedTransfer({
-      store,
-      sourceChain: transfer.source_chain,
-      sourceRef: transfer.source_ref,
-      request,
-      clients,
-      authorizedSigners,
-      threshold: 2,
-      nowUnix: now,
-    }));
+    const where = Object.freeze({ sourceChain: transfer.source_chain, sourceRef: transfer.source_ref });
+    try {
+      const current = await currentApprovalRequest({
+        store, transfer, nowUnix: now, windowSeconds: window, verifyRetired,
+        build: (deadlineUnix) => build(transfer, deadlineUnix),
+      });
+      if (current.wait) { waiting += 1; reissueWaiting.push(current.wait); continue; }
+      const request = authorizeSignerRequest({ request: current.request, policy, nowUnix: now });
+      results.push(await approveFinalizedTransfer({
+        store,
+        sourceChain: transfer.source_chain,
+        sourceRef: transfer.source_ref,
+        request,
+        clients,
+        authorizedSigners,
+        threshold: 2,
+        nowUnix: now,
+      }));
+    } catch (error) {
+      const failure = approvalFailure(error);
+      // A transfer that left `finalized` meanwhile has nothing to record.
+      if (store.get(transfer.source_chain, transfer.source_ref)?.state !== "finalized") continue;
+      if (failure.permanent) {
+        store.refuseTransfer(transfer.source_chain, transfer.source_ref, { code: failure.code });
+        refused.push(Object.freeze({ ...where, code: failure.code }));
+      } else {
+        const attempts = (Number(transfer.approval_attempts) || 0) + 1;
+        const retryAt = now + approvalBackoffSeconds(attempts);
+        store.deferApproval(transfer.source_chain, transfer.source_ref, { code: failure.code, retryAt });
+        deferred.push(Object.freeze({ ...where, code: failure.code, attempts, retryAt,
+          ...(error instanceof ApprovalQuorumError ? { refusals: error.refusals } : {}) }));
+      }
+    }
   }
   return Object.freeze({
     mode: "approval_only",
     scans: Object.freeze(scans),
     finalized: finalized.length,
     approved: results.length,
+    refused: Object.freeze(refused),
+    deferred: Object.freeze(deferred),
+    inBackoff: store.approvalBackoffCount({ nowUnix: now }),
     awaitingReissue: waiting,
     returnedForReissue: returns.returned,
     processedElsewhere: returns.processedElsewhere,
     reissueWaiting: Object.freeze(reissueWaiting),
+    reissueFailed: returns.failed,
     submissions: 0,
   });
 }

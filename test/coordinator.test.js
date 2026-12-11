@@ -1,7 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { approveFinalizedTransfer, buildTransferApprovalRequest, runApprovalOnlyCycle, scanFinalizedBatch } from "../src/coordinator.js";
+import { approvalBackoffSeconds, approveFinalizedTransfer, buildTransferApprovalRequest, runApprovalOnlyCycle, scanFinalizedBatch } from "../src/coordinator.js";
+import { PolicyRefusal } from "../src/refusals.js";
+import { authorizeSignerRequest, createSignerPolicy } from "../src/signer-service.js";
 import { buildApprovalRequest } from "../src/approvals.js";
 import { XITCOIN_TESTNET_ROUTE_ID, DIRECTION_INBOUND } from "../src/protocol.js";
 import { SigningKey, computeAddress } from "ethers";
@@ -179,7 +181,7 @@ test("approval-only cycle scans both chains and stops after a two-of-three quoru
   });
   const result = await runApprovalOnlyCycle({ store, cronosWatcher, xitcoinWatcher, clients,
     authorizedSigners: addresses, routeId: XITCOIN_TESTNET_ROUTE_ID, cronosRouteId: routeBytes,
-    cronosChainId: 338, cronosVault: vault, xitcoinChainId: "xitcoin-testnet-v2-1", nowUnix: 1_900_000_000, startHeights: { cronos: 10, xitcoin: 1 } });
+    cronosChainId: 338, cronosVault: vault, xitcoinChainId: "xitcoin-testnet-v2-1", maximumAmount: "1000", nowUnix: 1_900_000_000, startHeights: { cronos: 10, xitcoin: 1 } });
   assert.equal(result.mode, "approval_only");
   assert.equal(result.approved, 1);
   assert.equal(result.submissions, 0);
@@ -200,10 +202,15 @@ test("approval-only cycle persists the request and fails closed without quorum",
       payload: { requestId, destination: "0x2222222222222222222222222222222222222222", amount: "20", nonce: "8" } }]; },
     async canonicalBlock(height) { return { height, hash: blockHash }; },
   });
-  await assert.rejects(() => runApprovalOnlyCycle({ store,
+  // No signer: the round fails for this transfer only; it is retried later
+  // with a backoff and never marked failed.
+  const report = await runApprovalOnlyCycle({ store,
     cronosWatcher: watcher({ async latestFinalizedHeight() { return 0; } }), xitcoinWatcher, clients: [],
     authorizedSigners: addresses, routeId: XITCOIN_TESTNET_ROUTE_ID, cronosRouteId: routeBytes,
-    cronosChainId: 338, cronosVault: vault, xitcoinChainId: "xitcoin-testnet-v2-1", nowUnix: 1_900_000_000, startHeights: { cronos: 1, xitcoin: 11 } }), /insufficient/);
+    cronosChainId: 338, cronosVault: vault, xitcoinChainId: "xitcoin-testnet-v2-1", maximumAmount: "1000", nowUnix: 1_900_000_000, startHeights: { cronos: 1, xitcoin: 11 } });
+  assert.deepEqual(report.refused, []);
+  assert.deepEqual(report.deferred.map((item) => [item.sourceRef, item.code, item.attempts, item.retryAt]),
+    [[requestId, "approval_failed", 1, 1_900_000_015]]);
   assert.equal(store.get("xitcoin", requestId).state, "finalized");
   assert.equal(store.approvalRequest("xitcoin", requestId).deadlineUnix, 1_900_000_300);
   assert.equal(store.approvals("xitcoin", requestId).length, 0);
@@ -239,15 +246,16 @@ test("an expired persisted approval request is re-issued for the same source dep
   };
   const cycle = (nowUnix, options = {}) => runApprovalOnlyCycle({ store, cronosWatcher, xitcoinWatcher, clients,
     authorizedSigners: addresses, routeId: XITCOIN_TESTNET_ROUTE_ID, cronosRouteId: routeBytes,
-    cronosChainId: 338, cronosVault: vault, xitcoinChainId: "xitcoin-testnet-v2-1", approvalWindowSeconds: 300,
+    cronosChainId: 338, cronosVault: vault, xitcoinChainId: "xitcoin-testnet-v2-1", approvalWindowSeconds: 300, maximumAmount: "1000",
     nowUnix, startHeights: { cronos: 10, xitcoin: 1 }, verifyRetired, ...options });
+  const deferredCode = (report) => report.deferred.map((item) => item.code);
 
-  await assert.rejects(() => cycle(1_900_000_000), /quorum not reached/);
+  assert.deepEqual(deferredCode(await cycle(1_900_000_000)), ["approval_quorum_not_reached"]);
   const first = store.approvalRequest("cronos", depositId.slice(2));
   assert.equal(first.deadlineUnix, 1_900_000_300);
   assert.ok(seen.every((request) => !Object.hasOwn(request, "reissue")));
   // Still valid: reused unchanged.
-  await assert.rejects(() => cycle(1_900_000_200), /quorum not reached/);
+  assert.deepEqual(deferredCode(await cycle(1_900_000_200)), ["approval_quorum_not_reached"]);
   assert.deepEqual(store.approvalRequest("cronos", depositId.slice(2)), first);
   // Expired but inside the grace window: neither reused nor re-issued.
   const waiting = await cycle(1_900_000_400);
@@ -318,16 +326,242 @@ test("a given-up approval whose replay key the destination shows used is routed 
   const verifyRetired = async (input) => { checks.push(input); throw new RetirementUnproven("transfer_processed"); };
   const cycle = () => returnExpiredApprovals({ store, build, nowUnix: 1_900_000_500, windowSeconds: 600, verifyRetired });
   // Without the submitter's request nothing happens.
-  assert.deepEqual(await cycle(), { returned: 0, processedElsewhere: 0, waiting: [] });
+  assert.deepEqual(await cycle(), { returned: 0, processedElsewhere: 0, waiting: [], failed: [] });
   assert.equal(store.requestReissue(sourceChain, sourceRef, { digest: request.digest }), true);
-  assert.deepEqual(await cycle(), { returned: 0, processedElsewhere: 1, waiting: ["transfer_processed"] });
+  assert.deepEqual(await cycle(), { returned: 0, processedElsewhere: 1, waiting: ["transfer_processed"], failed: [] });
   assert.equal(store.processedElsewhere(sourceChain, sourceRef), request.digest);
   assert.equal(store.get(sourceChain, sourceRef).state, "approved");
   assert.equal(store.approvalRequest(sourceChain, sourceRef).digest, request.digest);
   // Flagged once: never checked or re-issued again; the submitter completes it.
-  assert.deepEqual(await cycle(), { returned: 0, processedElsewhere: 0, waiting: ["awaiting_release_elsewhere"] });
+  assert.deepEqual(await cycle(), { returned: 0, processedElsewhere: 0, waiting: ["awaiting_release_elsewhere"], failed: [] });
   assert.equal(checks.length, 1);
   assert.throws(() => store.returnForReissue(sourceChain, sourceRef, request, build(store.get(sourceChain, sourceRef), 1_900_001_000),
     { nowUnix: 1_900_000_500 }), /not awaiting/);
+  store.close();
+});
+
+// Audit regression: one transfer the signers refuse (a burn to the vault
+// itself, a deposit above their ceiling) used to throw out of the cycle on
+// every round and block every transfer behind it.
+function poisonFixture({ burnDestination = vault, burnAmount = "1", depositAmount = "10", signerPolicy } = {}) {
+  const store = new RelayStore();
+  const keys = Array.from({ length: 3 }, () => new SigningKey(randomBytes(32)));
+  const addresses = keys.map((key) => computeAddress(key.publicKey));
+  const policy = signerPolicy ?? createSignerPolicy({ routeIds: [XITCOIN_TESTNET_ROUTE_ID], cronosChainIds: [338],
+    xitcoinChainIds: ["xitcoin-testnet-v2-1"], cronosVaults: [vault], maximumAmount: "1000" });
+  const asked = [];
+  const clients = keys.map((key, index) => ({ identity: `signer-${index + 1}`, async approve(request) {
+    asked.push(request.digest);
+    const canonical = authorizeSignerRequest({ request, policy, nowUnix: clock.now });
+    return { signer: addresses[index], digest: canonical.digest, signature: key.sign(canonical.digest).serialized };
+  } }));
+  const burnId = `0x${"44".repeat(32)}`, depositId = `0x${"99".repeat(32)}`;
+  const clock = { now: 1_900_000_000, cronosHeight: 0 };
+  const xitcoinWatcher = watcher({ async latestFinalizedHeight() { return 5; },
+    async events() { return [{ sourceChain: "xitcoin", sourceRef: burnId, routeId: XITCOIN_TESTNET_ROUTE_ID, blockHeight: 5, blockHash,
+      transactionHash: txHash, messageIndex: 0, payload: { requestId: burnId, sender: "xtc1x", destination: burnDestination, amount: burnAmount, nonce: "1" } }]; },
+    async canonicalBlock(height) { return { height, hash: blockHash }; } });
+  const cronosWatcher = watcher({ async latestFinalizedHeight() { return clock.cronosHeight; },
+    async events(from, to) { return from <= 10 && to >= 10 ? [{ sourceChain: "cronos", sourceRef: depositId.slice(2), routeId: routeBytes,
+      blockHeight: 10, blockHash, transactionHash: txHash, logIndex: 0,
+      payload: { depositId, nonce: "1", destination: "xtc1zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg32rdvg9", amount: depositAmount } }] : []; } });
+  const cycle = () => runApprovalOnlyCycle({ store, cronosWatcher, xitcoinWatcher, clients, authorizedSigners: addresses,
+    routeId: XITCOIN_TESTNET_ROUTE_ID, cronosRouteId: routeBytes, cronosChainId: 338, cronosVault: vault,
+    xitcoinChainId: "xitcoin-testnet-v2-1", maximumAmount: "1000", approvalWindowSeconds: 300, nowUnix: clock.now,
+    startHeights: { cronos: 1, xitcoin: 1 }, verifyRetired: async () => ({ retired: true }) });
+  return { store, clock, cycle, asked, burnId, depositRef: depositId.slice(2) };
+}
+
+test("a burn to the vault itself is refused before any signer is asked and never blocks a later deposit", async () => {
+  const { store, clock, cycle, asked, burnId, depositRef } = poisonFixture();
+  const first = await cycle();
+  assert.deepEqual(first.refused, [{ sourceChain: "xitcoin", sourceRef: burnId, code: "recipient_not_allowed" }]);
+  assert.equal(asked.length, 0);
+  const burn = store.get("xitcoin", burnId);
+  assert.deepEqual([burn.state, JSON.parse(burn.error)], ["failed", { refused: "recipient_not_allowed" }]);
+  assert.equal(store.approvalRequest("xitcoin", burnId), undefined);
+  // The legitimate deposit that finalizes afterwards is approved at once.
+  clock.cronosHeight = 20;
+  clock.now += 150;
+  const second = await cycle();
+  assert.deepEqual([second.approved, second.refused.length, second.deferred.length], [1, 0, 0]);
+  assert.equal(store.get("cronos", depositRef).state, "approved");
+  store.close();
+});
+
+test("zero, dead and vault recipients and amounts above the ceiling become failed transfers with a reason", async () => {
+  for (const [destination, amount, code] of [["0x000000000000000000000000000000000000dEaD", "1", "recipient_not_allowed"],
+    ["0x2222222222222222222222222222222222222222", "1001", "amount_out_of_policy"]]) {
+    const { store, clock, cycle, asked, burnId, depositRef } = poisonFixture({ burnDestination: destination, burnAmount: amount });
+    clock.cronosHeight = 20;
+    const report = await cycle();
+    assert.deepEqual(report.refused.map((item) => item.code), [code]);
+    assert.equal(store.get("xitcoin", burnId).state, "failed");
+    assert.equal(store.get("cronos", depositRef).state, "approved");
+    assert.equal(asked.length, 2 * 1 + 1, "only the deposit reached the signers");
+    store.close();
+  }
+  const { store, clock, cycle, depositRef } = poisonFixture({ burnDestination: "0x2222222222222222222222222222222222222222", depositAmount: "5000" });
+  clock.cronosHeight = 20;
+  const report = await cycle();
+  assert.deepEqual(report.refused, [{ sourceChain: "cronos", sourceRef: depositRef, code: "amount_out_of_policy" }]);
+  assert.equal(report.approved, 1);
+  store.close();
+});
+
+test("signer refusals are permanent only when no quorum is possible; anything else backs off without blocking", async () => {
+  // Signers stricter than the coordinator (a lower ceiling): every signer
+  // refuses under a permanent rule, so the transfer fails.
+  const strict = createSignerPolicy({ routeIds: [XITCOIN_TESTNET_ROUTE_ID], cronosChainIds: [338],
+    xitcoinChainIds: ["xitcoin-testnet-v2-1"], cronosVaults: [vault], maximumAmount: "5" });
+  const refused = poisonFixture({ burnDestination: "0x2222222222222222222222222222222222222222", burnAmount: "9", signerPolicy: strict });
+  const report = await refused.cycle();
+  assert.deepEqual(report.refused.map((item) => item.code), ["amount_out_of_policy"]);
+  assert.equal(refused.store.get("xitcoin", refused.burnId).state, "failed");
+  refused.store.close();
+
+  // A transient failure (signers unavailable): the transfer backs off, the
+  // next transfer is still processed, and the retry happens after the backoff.
+  const store = new RelayStore();
+  const keys = Array.from({ length: 3 }, () => new SigningKey(randomBytes(32)));
+  const addresses = keys.map((key) => computeAddress(key.publicKey));
+  const first = `0x${"51".repeat(32)}`, second = `0x${"52".repeat(32)}`;
+  let calls = 0;
+  const clients = keys.map((key, index) => ({ identity: `signer-${index + 1}`, async approve(request) {
+    calls += 1;
+    if (request.payload.sourceBurnId === first && index > 0) throw new PolicyRefusal(index === 1 ? "amount_out_of_policy" : "source_unverified");
+    return { signer: addresses[index], digest: request.digest, signature: key.sign(request.digest).serialized };
+  } }));
+  const burn = (requestId, height) => ({ sourceChain: "xitcoin", sourceRef: requestId, routeId: XITCOIN_TESTNET_ROUTE_ID, blockHeight: height,
+    blockHash, transactionHash: txHash, messageIndex: 0,
+    payload: { requestId, sender: "xtc1x", destination: "0x2222222222222222222222222222222222222222", amount: "3", nonce: String(height) } });
+  const xitcoinWatcher = watcher({ async latestFinalizedHeight() { return 6; },
+    async events(from, to) { return [burn(first, 5), burn(second, 6)].filter((item) => item.blockHeight >= from && item.blockHeight <= to); },
+    async canonicalBlock(height) { return { height, hash: blockHash }; } });
+  const cycle = (nowUnix) => runApprovalOnlyCycle({ store, cronosWatcher: watcher({ async latestFinalizedHeight() { return 0; } }),
+    xitcoinWatcher, clients, authorizedSigners: addresses, routeId: XITCOIN_TESTNET_ROUTE_ID, cronosRouteId: routeBytes,
+    cronosChainId: 338, cronosVault: vault, xitcoinChainId: "xitcoin-testnet-v2-1", maximumAmount: "1000", nowUnix,
+    startHeights: { cronos: 1, xitcoin: 5 } });
+  const one = await cycle(1_900_000_000);
+  assert.equal(one.approved, 1);
+  assert.deepEqual(one.deferred.map((item) => [item.sourceRef, item.code, item.refusals, item.retryAt]),
+    [[first, "approval_quorum_not_reached", ["amount_out_of_policy", "source_unverified"], 1_900_000_015]]);
+  assert.equal(store.get("xitcoin", second).state, "approved");
+  assert.equal(JSON.parse(store.get("xitcoin", first).error).deferred, "approval_quorum_not_reached");
+  // Inside the backoff: not asked again.
+  calls = 0;
+  const two = await cycle(1_900_000_010);
+  assert.deepEqual([two.finalized, two.inBackoff, calls], [0, 1, 0]);
+  // After it: retried, and the next backoff doubles.
+  const three = await cycle(1_900_000_015);
+  assert.deepEqual(three.deferred.map((item) => [item.attempts, item.retryAt]), [[2, 1_900_000_045]]);
+  assert.equal(store.get("xitcoin", first).state, "finalized");
+  store.close();
+});
+
+test("approval backoff doubles from 15 seconds up to 5 minutes", () => {
+  assert.deepEqual([1, 2, 3, 4, 5, 6, 50].map(approvalBackoffSeconds), [15, 30, 60, 120, 240, 300, 300]);
+});
+
+test("a refund is recorded once, only on a failed transfer, with the vault log that paid it", () => {
+  const store = new RelayStore();
+  const ref = `0x${"ab".repeat(32)}`;
+  store.observe({ sourceChain: "cronos", sourceRef: ref, routeId: "route", blockHeight: 1, blockHash, payload: { amount: "1" } });
+  store.transition("cronos", ref, "finalized");
+  const refundTx = `0x${"cd".repeat(32)}`;
+  const log0 = { logIndex: 0, amount: "1" };
+  assert.throws(() => store.recordRefund("cronos", ref, refundTx, log0), /only a failed/);
+  store.refuseTransfer("cronos", ref, { code: "amount_out_of_policy" });
+  assert.throws(() => store.refuseTransfer("cronos", ref, { code: "amount_out_of_policy" }), /only a finalized/);
+  assert.throws(() => store.recordRefund("cronos", ref, "0x1234", log0), /32-byte/);
+  assert.throws(() => store.recordRefund("cronos", ref, refundTx), /verified Released log/);
+  assert.throws(() => store.recordRefund("cronos", ref, refundTx, { logIndex: 0, amount: "2" }), /deposit amount/);
+  assert.equal(store.recordRefund("cronos", ref, refundTx.toUpperCase().replace("0X", "0x"), log0).refund_ref, refundTx);
+  assert.equal(store.recordRefund("cronos", ref, refundTx, log0).refund_ref, refundTx);
+  assert.throws(() => store.recordRefund("cronos", ref, `0x${"ef".repeat(32)}`, log0), /another refund/);
+  // One transaction may refund several deposits, one log each; a log never
+  // settles two transfers.
+  const failed = (sourceRef) => {
+    store.observe({ sourceChain: "cronos", sourceRef, routeId: "route", blockHeight: 1, blockHash, payload: { amount: "1" } });
+    store.transition("cronos", sourceRef, "finalized");
+    store.refuseTransfer("cronos", sourceRef, { code: "amount_out_of_policy" });
+  };
+  const other = `0x${"ac".repeat(32)}`, third = `0x${"ad".repeat(32)}`;
+  failed(other); failed(third);
+  assert.throws(() => store.recordRefund("cronos", other, refundTx, log0), /already recorded for another transfer/);
+  assert.equal(store.get("cronos", other).refund_ref, null);
+  assert.equal(store.recordRefund("cronos", other, refundTx, { logIndex: 1, amount: "1" }).refund_ref, refundTx);
+  assert.equal(store.recordRefund("cronos", third, refundTx, { logIndex: 2, amount: "1" }).refund_ref, refundTx);
+  store.close();
+});
+
+// Review regression: a unique index on transfers(refund_ref) crashed opening
+// a store that already held one refund transaction on several rows.
+test("a store with one refund transaction on several legacy rows opens and reports them", async () => {
+  const { mkdtemp, rm } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { DatabaseSync } = await import("node:sqlite");
+  const dir = await mkdtemp(join(tmpdir(), "xitcoin-store-legacy-refunds-"));
+  const path = join(dir, "relay.sqlite");
+  try {
+    const first = new RelayStore(path);
+    for (const sourceRef of ["aa".repeat(32), "bb".repeat(32)]) {
+      first.observe({ sourceChain: "cronos", sourceRef, routeId: "route", blockHeight: 1, blockHash, payload: { amount: "3" } });
+      first.transition("cronos", sourceRef, "finalized");
+      first.refuseTransfer("cronos", sourceRef, { code: "amount_out_of_policy" });
+    }
+    first.close();
+    // A store from before refund records: the same refund on both rows.
+    const raw = new DatabaseSync(path);
+    raw.exec(`DROP TABLE refunds; UPDATE transfers SET refund_ref = '0x${"cd".repeat(32)}'`);
+    raw.close();
+    const warnings = [];
+    const store = new RelayStore(path, { onWarning: (entry) => warnings.push(entry) });
+    assert.deepEqual(warnings, [{ alert: "refund_shared_unverified", severity: "critical", refundRef: `0x${"cd".repeat(32)}`, transfers: 2 }]);
+    assert.equal(store.database.prepare("SELECT count(*) AS n FROM refunds").get().n, 2);
+    // Verifying one of them attaches its log.
+    assert.equal(store.recordRefund("cronos", "aa".repeat(32), `0x${"cd".repeat(32)}`, { logIndex: 4, amount: "3" }).refund_ref, `0x${"cd".repeat(32)}`);
+    assert.equal(store.database.prepare("SELECT log_index FROM refunds WHERE source_ref = ?").get("aa".repeat(32)).log_index, 4);
+    store.close();
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test("one re-issue that fails is reported and never stops the other re-issues", async () => {
+  const { approvedTransfer } = await import("./fixtures/durable-adapter.js");
+  const { returnExpiredApprovals } = await import("../src/coordinator.js");
+  const { TESTNET_ROUTE_ID } = await import("../src/preflight.js");
+  const store = new RelayStore();
+  const bad = approvedTransfer(store, "cronos", 1, { deadlineUnix: 1_900_000_030 });
+  const good = approvedTransfer(store, "cronos", 2, { deadlineUnix: 1_900_000_030 });
+  for (const item of [bad, good]) assert.equal(store.requestReissue(item.sourceChain, item.sourceRef, { digest: item.request.digest }), true);
+  const build = (transfer, deadlineUnix) => {
+    if (transfer.source_ref === bad.sourceRef.toLowerCase()) throw new Error("corrupt row");
+    return buildTransferApprovalRequest({ transfer: { ...transfer, state: "finalized" },
+      routeId: XITCOIN_TESTNET_ROUTE_ID, cronosRouteId: TESTNET_ROUTE_ID, cronosChainId: 338, cronosVault: "0x1c94273C0b199b139D82da3786C9eCbE189D5919",
+      xitcoinChainId: "xitcoin-testnet-v2-1", signerSetVersion: 1, deadlineUnix });
+  };
+  const result = await returnExpiredApprovals({ store, build, nowUnix: 1_900_000_500, windowSeconds: 600,
+    verifyRetired: async () => ({ retired: true }) });
+  assert.equal(result.returned, 1);
+  assert.deepEqual(result.failed, [{ sourceChain: bad.sourceChain, sourceRef: bad.sourceRef.toLowerCase(), code: "reissue_request_invalid" }]);
+  assert.equal(store.get(good.sourceChain, good.sourceRef).state, "finalized");
+  assert.equal(store.get(bad.sourceChain, bad.sourceRef).state, "approved");
+  // A request that no longer matches the persisted source event, and a
+  // verifier failing with a secret in its message: distinct stable codes only.
+  const third = approvedTransfer(store, "cronos", 3, { deadlineUnix: 1_900_000_030 });
+  assert.equal(store.requestReissue(third.sourceChain, third.sourceRef, { digest: third.request.digest }), true);
+  const changed = (transfer, deadlineUnix) => buildTransferApprovalRequest({
+    transfer: { ...transfer, state: "finalized", payload: JSON.stringify({ ...JSON.parse(transfer.payload), amount: "11" }) },
+    routeId: XITCOIN_TESTNET_ROUTE_ID, cronosRouteId: TESTNET_ROUTE_ID, cronosChainId: 338, cronosVault: "0x1c94273C0b199b139D82da3786C9eCbE189D5919",
+    xitcoinChainId: "xitcoin-testnet-v2-1", signerSetVersion: 1, deadlineUnix });
+  const mismatch = await returnExpiredApprovals({ store, build: changed, nowUnix: 1_900_000_500, windowSeconds: 600, verifyRetired: async () => ({ retired: true }) });
+  assert.ok(mismatch.failed.some((item) => item.sourceRef === third.sourceRef.toLowerCase() && item.code === "reissue_source_mismatch"));
+  const leaky = await returnExpiredApprovals({ store, build: (transfer, deadlineUnix) => buildTransferApprovalRequest({ transfer: { ...transfer, state: "finalized" },
+    routeId: XITCOIN_TESTNET_ROUTE_ID, cronosRouteId: TESTNET_ROUTE_ID, cronosChainId: 338, cronosVault: "0x1c94273C0b199b139D82da3786C9eCbE189D5919",
+    xitcoinChainId: "xitcoin-testnet-v2-1", signerSetVersion: 1, deadlineUnix }),
+    nowUnix: 1_900_000_500, windowSeconds: 600, verifyRetired: async () => { throw new Error("https://user:secret@rpc.example failed"); } });
+  assert.deepEqual(leaky.failed.map((item) => item.code), ["reissue_retirement_failed", "reissue_retirement_failed"]);
+  assert.doesNotMatch(JSON.stringify(leaky), /secret/);
   store.close();
 });

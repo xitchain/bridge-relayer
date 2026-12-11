@@ -1,6 +1,6 @@
 import { constants as fsConstants } from "node:fs";
 import { open as openDefault } from "node:fs/promises";
-import { basename, dirname, isAbsolute } from "node:path";
+import { isAbsolute } from "node:path";
 import { getAddress } from "ethers";
 
 import { createApprovalRetirementVerifier } from "./approval-retirement.js";
@@ -8,9 +8,11 @@ import { runApprovalOnlyCycle } from "./coordinator.js";
 import { CronosRpcQuorum } from "./cronos-rpc.js";
 import { XitcoinRpcQuorum } from "./xitcoin-rpc.js";
 import { createCredentialedSignerClients } from "./coordinator-transport.js";
-import { connectCronosProviders, connectXitcoinClients, decodeXitcoinOutboundBlock, decodeXitcoinOutboundTransaction } from "./network.js";
+import { connectBoundedCronosProviders } from "./cronos-source.js";
+import { connectXitcoinClients, decodeXitcoinOutboundBlock, decodeXitcoinOutboundTransaction } from "./network.js";
 import { TESTNET_ROUTE_ID } from "./preflight.js";
 import { XITCOIN_TESTNET_ROUTE_ID, normalizeBytes32, validateRouteId } from "./protocol.js";
+import { verifyPinnedRelease } from "./release.js";
 import { RelayStore } from "./store.js";
 import { CronosFinalizedWatcher, XitcoinFinalizedWatcher } from "./watchers.js";
 
@@ -55,13 +57,17 @@ export function validateCoordinatorConfig(input) {
   if (config.version !== 1 || config.mode !== "approval_only") throw new Error("coordinator mode is not approval-only");
   const releaseCommit = text(config.releaseCommit, "release commit");
   if (!RELEASE.test(releaseCommit)) throw new Error("release commit is invalid");
-  const policy = keys(object(config.policy, "policy"), ["routeId", "cronosRouteId", "cronosChainId", "cronosVault", "signerSetVersion"], "policy");
+  const policy = keys(object(config.policy, "policy"), ["routeId", "cronosRouteId", "cronosChainId", "cronosVault", "signerSetVersion", "maximumAmount"], "policy");
   const routeId = validateRouteId(policy.routeId);
   if (routeId !== XITCOIN_TESTNET_ROUTE_ID) throw new Error("testnet route is not canonical");
   const cronosRouteId = normalizeBytes32(policy.cronosRouteId);
   if (cronosRouteId !== TESTNET_ROUTE_ID.toLowerCase()) throw new Error("Cronos route is not canonical");
   const cronosChainId = integer(policy.cronosChainId, "Cronos chain ID");
   if (cronosChainId !== 338) throw new Error("Cronos chain ID is not testnet");
+  // The signers' amount ceiling (their policy.maximumAmount): the coordinator
+  // applies the signers' policy before it asks them (coordinator.js).
+  const maximumAmount = text(policy.maximumAmount, "maximum amount");
+  if (!/^[1-9][0-9]{0,77}$/.test(maximumAmount)) throw new Error("maximum amount is invalid");
   const xitcoin = keys(object(config.xitcoin, "Xitcoin config"), ["rpcUrls", "restUrls", "chainId", "safetyLag", "maxBatch", "allowLoopbackHttp"], "Xitcoin config");
   if (xitcoin.chainId !== "xitcoin-testnet-v2-1") throw new Error("Xitcoin chain ID is not testnet");
   const signers = Array.isArray(config.signers) ? config.signers.map((signer) => ({ identity: text(signer?.identity, "signer identity"), url: text(signer?.url, "signer URL") })) : [];
@@ -83,20 +89,22 @@ export function validateCoordinatorConfig(input) {
     approvalWindowSeconds: integer(config.approvalWindowSeconds, "approval window", 1, 900),
     maximumApprovals: integer(config.maximumApprovals, "maximum approvals", 1, 100),
     startHeights: { cronos: integer(startHeights.cronos, "Cronos start height", 0), xitcoin: integer(startHeights.xitcoin, "Xitcoin start height", 0) },
-    policy: { routeId, cronosRouteId, cronosChainId, cronosVault: getAddress(policy.cronosVault), signerSetVersion: integer(policy.signerSetVersion, "signer set version") },
+    policy: { routeId, cronosRouteId, cronosChainId, cronosVault: getAddress(policy.cronosVault), signerSetVersion: integer(policy.signerSetVersion, "signer set version"), maximumAmount },
     authorizedSigners: Object.freeze(authorizedSigners), signers: Object.freeze(signers),
     cronos: { rpcUrls: urls(cronos.rpcUrls, "Cronos RPCs"), confirmations: integer(cronos.confirmations, "Cronos confirmations"), maxBatch: integer(cronos.maxBatch, "Cronos max batch", 1, 500) },
     xitcoin: { rpcUrls: xitcoinRpcUrls, restUrls: xitcoinRestUrls, chainId: xitcoin.chainId, safetyLag: integer(xitcoin.safetyLag, "Xitcoin safety lag", 0), maxBatch: integer(xitcoin.maxBatch, "Xitcoin max batch", 1, 100), allowLoopbackHttp: xitcoin.allowLoopbackHttp === true },
   });
 }
 
-export function verifyCoordinatorRelease(config, modulePath) {
+// The running coordinator must be the pinned release: resolved path, root
+// ownership, mode and trusted parents (release.js, as the submitter).
+export async function verifyCoordinatorRelease(config, modulePath, options = {}) {
   const manifest = validateCoordinatorConfig(config);
-  const directoryCommit = basename(dirname(dirname(absolute(modulePath, "coordinator module path"))));
-  if (!RELEASE.test(directoryCommit) || directoryCommit !== manifest.releaseCommit) {
+  try {
+    return await verifyPinnedRelease({ releaseCommit: manifest.releaseCommit, modulePath, script: "coordinator-cli.js", ...options });
+  } catch {
     throw new Error("coordinator release does not match its pinned manifest");
   }
-  return manifest.releaseCommit;
 }
 
 export async function loadCoordinatorConfig(path, { open = openDefault, expectedOwnerUid = 0 } = {}) {
@@ -115,8 +123,29 @@ export async function loadCoordinatorConfig(path, { open = openDefault, expected
   }
 }
 
+export class SignerPolicyMismatch extends Error {
+  constructor(code) { super(code); this.name = "SignerPolicyMismatch"; this.code = code; }
+}
+
+// Before starting, every signer that answers must apply the coordinator's own
+// amount ceiling and accept its approval window, and at least two must answer
+// (the approval threshold). A signer that does not answer is checked when it
+// next restarts the coordinator; one that answers differently stops it.
+export async function verifySignerPolicies({ clients, maximumAmount, approvalWindowSeconds, threshold = 2 }) {
+  const answers = await Promise.allSettled(clients.map((client) => client.policy()));
+  let matching = 0;
+  for (const answer of answers) {
+    if (answer.status !== "fulfilled") continue;
+    if (answer.value.maximumAmount !== maximumAmount) throw new SignerPolicyMismatch("signer_maximum_amount_mismatch");
+    if (answer.value.maximumDeadlineSeconds < approvalWindowSeconds) throw new SignerPolicyMismatch("signer_deadline_window_too_short");
+    matching += 1;
+  }
+  if (matching < threshold) throw new SignerPolicyMismatch("signer_policy_unavailable");
+  return matching;
+}
+
 export async function buildApprovalOnlyCoordinator(config, { credentialsDirectory,
-  connectCronos = connectCronosProviders, connectXitcoin = connectXitcoinClients,
+  connectCronos = connectBoundedCronosProviders, connectXitcoin = connectXitcoinClients,
   makeCronosWatcher = (options) => new CronosFinalizedWatcher(options), makeXitcoinWatcher = (options) => new XitcoinFinalizedWatcher(options),
   makeSignerClients = createCredentialedSignerClients, makeStore = (path) => new RelayStore(path), runCycle = runApprovalOnlyCycle,
   makeRetirementVerifier = (options) => createApprovalRetirementVerifier({
@@ -131,6 +160,7 @@ export async function buildApprovalOnlyCoordinator(config, { credentialsDirector
     connectXitcoin({ urls: manifest.xitcoin.rpcUrls, chainId: manifest.xitcoin.chainId, allowHttp: manifest.xitcoin.allowLoopbackHttp, decodeBlock: decodeXitcoinOutboundBlock, decodeTransaction: decodeXitcoinOutboundTransaction }),
     makeSignerClients({ signers: manifest.signers, credentialsDirectory: credentialRoot }),
   ]);
+  await verifySignerPolicies({ clients: signerClients, maximumAmount: manifest.policy.maximumAmount, approvalWindowSeconds: manifest.approvalWindowSeconds });
   const cronosWatcher = makeCronosWatcher({ providers, vault: manifest.policy.cronosVault, routeId: manifest.policy.cronosRouteId, confirmations: manifest.cronos.confirmations, maxBatch: manifest.cronos.maxBatch });
   const xitcoinWatcher = makeXitcoinWatcher({ clients: xitcoinClients, chainId: manifest.xitcoin.chainId, routeId: manifest.policy.routeId, safetyLag: manifest.xitcoin.safetyLag, maxBatch: manifest.xitcoin.maxBatch });
   const verifyRetired = makeRetirementVerifier({ cronosRpcUrls: manifest.cronos.rpcUrls, cronosVault: manifest.policy.cronosVault,
@@ -138,5 +168,5 @@ export async function buildApprovalOnlyCoordinator(config, { credentialsDirector
     xitcoinOrigins: manifest.xitcoin.rpcUrls.map((rpcUrl, index) => ({ rpcUrl, restUrl: manifest.xitcoin.restUrls[index] })),
     allowLoopbackHttp: manifest.xitcoin.allowLoopbackHttp });
   const store = makeStore(manifest.statePath);
-  return Object.freeze({ manifest, async runOnce() { return runCycle({ store, cronosWatcher, xitcoinWatcher, clients: signerClients, verifyRetired, authorizedSigners: manifest.authorizedSigners, routeId: manifest.policy.routeId, cronosRouteId: manifest.policy.cronosRouteId, cronosChainId: manifest.policy.cronosChainId, cronosVault: manifest.policy.cronosVault, xitcoinChainId: manifest.xitcoin.chainId, signerSetVersion: manifest.policy.signerSetVersion, approvalWindowSeconds: manifest.approvalWindowSeconds, startHeights: manifest.startHeights, maxBatch: Math.min(manifest.cronos.maxBatch, manifest.xitcoin.maxBatch), maximumApprovals: manifest.maximumApprovals }); }, close() { store.close(); } });
+  return Object.freeze({ manifest, async runOnce() { return runCycle({ store, cronosWatcher, xitcoinWatcher, clients: signerClients, verifyRetired, authorizedSigners: manifest.authorizedSigners, routeId: manifest.policy.routeId, cronosRouteId: manifest.policy.cronosRouteId, cronosChainId: manifest.policy.cronosChainId, cronosVault: manifest.policy.cronosVault, xitcoinChainId: manifest.xitcoin.chainId, maximumAmount: manifest.policy.maximumAmount, signerSetVersion: manifest.policy.signerSetVersion, approvalWindowSeconds: manifest.approvalWindowSeconds, startHeights: manifest.startHeights, maxBatch: Math.min(manifest.cronos.maxBatch, manifest.xitcoin.maxBatch), maximumApprovals: manifest.maximumApprovals }); }, close() { store.close(); } });
 }

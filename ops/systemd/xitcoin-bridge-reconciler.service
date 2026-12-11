@@ -38,7 +38,9 @@ CapabilityBoundingSet=
 AmbientCapabilities=
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 SystemCallArchitectures=native
-ReadWritePaths=/var/lib/xitcoin-bridge/reconciler /var/lib/xitcoin-bridge/coordinator
+# The coordinator's RelayStore is opened read-only (no schema change, no
+# write); its directory stays read-only under ProtectSystem=strict.
+ReadWritePaths=/var/lib/xitcoin-bridge/reconciler
 
 [Install]
 WantedBy=multi-user.target

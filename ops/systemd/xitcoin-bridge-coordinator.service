@@ -6,9 +6,18 @@ Wants=network-online.target
 [Service]
 Type=simple
 User=xitcoin-bridge-coordinator
-Group=xitcoin-bridge-coordinator
-UMask=0077
+# The RelayStore (and its -wal/-shm) is group-readable by the shared relay
+# group, which the reconciler joins read-only: files 0640, directory 0750.
+# Nothing secret lives there: credentials stay in $CREDENTIALS_DIRECTORY.
+Group=xitcoin-bridge-relay
+UMask=0027
+LimitCORE=0
 WorkingDirectory=/opt/xitcoin-bridge-relayer/current
+# Self-healing permissions for a store created before UMask=0027 (0600
+# files): group xitcoin-bridge-relay, mode 0640. Runs as the coordinator user,
+# which owns the files and has that group as its primary group, so it needs no
+# root and never follows a symbolic link. Idempotent.
+ExecStartPre=/bin/sh -ec 'cd /var/lib/xitcoin-bridge/coordinator; for f in relay.sqlite relay.sqlite-wal relay.sqlite-shm; do if [ -f "$$f" ] && [ ! -L "$$f" ]; then chgrp xitcoin-bridge-relay "$$f"; chmod 0640 "$$f"; fi; done'
 ExecStart=/opt/xitcoin-bridge-node/24.19.0/bin/node --jitless /opt/xitcoin-bridge-relayer/current/src/coordinator-cli.js /etc/xitcoin-bridge/coordinator.json
 LoadCredentialEncrypted=signer-1-transport-token:/etc/credstore.encrypted/xitcoin-bridge-coordinator-signer-1-transport-token
 LoadCredentialEncrypted=signer-2-transport-token:/etc/credstore.encrypted/xitcoin-bridge-coordinator-signer-2-transport-token
@@ -16,6 +25,7 @@ LoadCredentialEncrypted=signer-3-transport-token:/etc/credstore.encrypted/xitcoi
 Restart=on-failure
 RestartSec=5s
 StateDirectory=xitcoin-bridge/coordinator
+StateDirectoryMode=0750
 NoNewPrivileges=true
 PrivateDevices=true
 PrivateTmp=true
@@ -38,6 +48,10 @@ CapabilityBoundingSet=
 AmbientCapabilities=
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 SystemCallArchitectures=native
+# Only the system-service call set; anything else fails with EPERM (libuv
+# then falls back, for example from io_uring) instead of killing the service.
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
 ReadWritePaths=/var/lib/xitcoin-bridge/coordinator
 
 [Install]

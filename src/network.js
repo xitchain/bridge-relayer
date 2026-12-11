@@ -2,6 +2,9 @@ import { createHash } from "node:crypto";
 import { Buffer } from "node:buffer";
 import { FetchRequest, JsonRpcProvider, getAddress, isHexString } from "ethers";
 
+import { boundedRequest, createBoundedGetFetch } from "./bounded-transport.js";
+import { nodeFetch } from "./node-fetch.js";
+
 function positiveInteger(value, label, minimum = 1) {
   const number = Number(value);
   if (!Number.isSafeInteger(number) || number < minimum) {
@@ -12,7 +15,7 @@ function positiveInteger(value, label, minimum = 1) {
 
 function normalizeUrl(value, { allowHttp = false } = {}) {
   const url = new URL(value);
-  const loopback = url.hostname === "localhost" || url.hostname === "127.0.0.1" || url.hostname === "::1";
+  const loopback = url.hostname === "localhost" || url.hostname === "127.0.0.1" || url.hostname === "[::1]";
   if (url.username || url.password) throw new Error("RPC credentials must not be embedded in URLs");
   if (url.protocol !== "https:" && !(allowHttp && loopback && url.protocol === "http:")) {
     throw new Error("RPC URL must use HTTPS");
@@ -35,55 +38,52 @@ function hash(value, label) {
   return normalized.toLowerCase();
 }
 
+// ethers' own HTTP client follows redirects, decompresses gzip without a
+// bound and buffers whole bodies. Every ethers request made here goes through
+// the bounded transport instead: identity encoding, no redirect, one overall
+// deadline, bytes counted before they are kept (bounded-transport.js).
+export function boundedEthersGetUrl({ timeoutMs = 10_000, maxBytes = 2 * 1024 * 1024, fetchImpl = nodeFetch } = {}) {
+  return async function getUrl(request) {
+    const body = request.body ? Buffer.from(request.body).toString("utf8") : undefined;
+    const text = await boundedRequest(new URL(request.url), { method: request.method, body, timeoutMs, maxBytes, fetchImpl });
+    return { statusCode: 200, statusMessage: "OK", headers: { "content-type": "application/json" }, body: new Uint8Array(Buffer.from(text, "utf8")) };
+  };
+}
+
+function chainIdOf(value) {
+  const text = String(value ?? "").toLowerCase();
+  if (!/^0x(?:0|[1-9a-f][0-9a-f]{0,15})$/.test(text)) throw new Error("unexpected Cronos chain ID");
+  return BigInt(text);
+}
+
+// ethers JsonRpcProviders for tools that need ethers contracts (preflight).
+// The chain identity is asked of every origin with eth_chainId: a static
+// network alone would never query it. Watchers use boundedCronosProviders.
 export async function connectCronosProviders({
   urls,
   chainId = 25,
   timeoutMs = 10_000,
   allowHttp = false,
   providerFactory,
+  fetchImpl = nodeFetch,
 }) {
   const expectedChainId = BigInt(positiveInteger(chainId, "Cronos chain ID"));
   const rpcUrls = uniqueUrls(urls, { allowHttp });
+  const timeout = positiveInteger(timeoutMs, "timeout");
   const makeProvider = providerFactory ?? ((url) => {
     const request = new FetchRequest(url);
-    request.timeout = positiveInteger(timeoutMs, "timeout");
+    request.timeout = timeout;
+    request.getUrlFunc = boundedEthersGetUrl({ timeoutMs: timeout, fetchImpl });
     return new JsonRpcProvider(
       request,
       { chainId: Number(expectedChainId), name: "cronos" },
       { staticNetwork: true, batchMaxCount: 1 },
     );
   });
-  const providers = rpcUrls.map((url) => makeProvider(url.toString(), { timeoutMs }));
-  const networks = await Promise.all(providers.map((provider) => provider.getNetwork()));
-  if (networks.some((network) => BigInt(network.chainId) !== expectedChainId)) {
-    throw new Error("unexpected Cronos chain ID");
-  }
+  const providers = rpcUrls.map((url) => makeProvider(url.toString(), { timeoutMs: timeout }));
+  const chains = await Promise.all(providers.map(async (provider) => chainIdOf(await provider.send("eth_chainId", []))));
+  if (chains.some((chain) => chain !== expectedChainId)) throw new Error("unexpected Cronos chain ID");
   return providers;
-}
-
-async function fetchWithEthers(target, { headers = {} } = {}, timeoutMs = 10_000) {
-  const request = new FetchRequest(target.toString());
-  request.method = "GET";
-  request.timeout = positiveInteger(timeoutMs, "timeout");
-
-  for (const [name, value] of Object.entries(headers)) {
-    request.setHeader(name, value);
-  }
-
-  const response = await request.send();
-
-  return Object.freeze({
-    ok: response.statusCode >= 200 && response.statusCode < 300,
-    status: response.statusCode,
-    headers: Object.freeze({
-      get(name) {
-        return response.headers[String(name).toLowerCase()] ?? null;
-      },
-    }),
-    async text() {
-      return response.bodyText;
-    },
-  });
 }
 
 export class CometBftHttpClient {
@@ -111,7 +111,9 @@ export class CometBftHttpClient {
     this.decodeTransaction = decodeTransaction;
     this.timeoutMs = positiveInteger(timeoutMs, "timeout");
     this.maxResponseBytes = positiveInteger(maxResponseBytes, "maximum response size");
-    this.fetch = fetchImpl ?? ((target, options) => fetchWithEthers(target, options, this.timeoutMs));
+    // Default: the bounded GET transport (no redirect, identity encoding, one
+    // deadline, bytes bounded while streaming), never ethers' HTTP client.
+    this.fetch = fetchImpl ?? createBoundedGetFetch({ timeoutMs: this.timeoutMs, maxBytes: this.maxResponseBytes });
   }
 
   async request(path, parameters = {}) {

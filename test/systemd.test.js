@@ -49,3 +49,35 @@ test("Xitcoin testnet submitter template is hardened, credentialed and never res
   assert.doesNotMatch(body, /PRIVATE_KEY|MNEMONIC|--password/i);
   assert.doesNotMatch(body, /start cronos|submitter-cronos/);
 });
+
+test("signer and coordinator never dump core and run under the system-service call filter", async () => {
+  for (const unit of ["xitcoin-bridge-signer@.service", "xitcoin-bridge-coordinator.service"]) {
+    const body = await readFile(new URL(`../ops/systemd/${unit}`, import.meta.url), "utf8");
+    for (const line of ["LimitCORE=0", "SystemCallFilter=@system-service", "SystemCallErrorNumber=EPERM", "SystemCallArchitectures=native",
+      "NoNewPrivileges=true", "ProtectSystem=strict", "MemoryDenyWriteExecute=true", "CapabilityBoundingSet="]) {
+      assert.match(body, new RegExp(`^${line}$`, "m"), `${unit}: ${line}`);
+    }
+  }
+});
+
+test("the reconciler cannot write the coordinator's store", async () => {
+  const body = await readFile(new URL("../ops/systemd/xitcoin-bridge-reconciler.service", import.meta.url), "utf8");
+  assert.match(body, /^ReadWritePaths=\/var\/lib\/xitcoin-bridge\/reconciler$/m);
+  assert.doesNotMatch(body, /^ReadWritePaths=.*coordinator/m);
+});
+
+test("the reconciler's relay group can read the coordinator's store, never write it", async () => {
+  const coordinator = await readFile(new URL("../ops/systemd/xitcoin-bridge-coordinator.service", import.meta.url), "utf8");
+  for (const line of ["Group=xitcoin-bridge-relay", "UMask=0027", "StateDirectory=xitcoin-bridge/coordinator", "StateDirectoryMode=0750"]) {
+    assert.match(coordinator, new RegExp(`^${line}$`, "m"), line);
+  }
+  assert.doesNotMatch(coordinator, /^UMask=00[0-2][0-6]$/m);
+  // Existing 0600 store files are healed at every start, without root.
+  const heal = coordinator.match(/^ExecStartPre=(.*)$/m)?.[1];
+  assert.ok(heal, "ExecStartPre");
+  assert.doesNotMatch(heal, /^[+!]/);
+  for (const part of ["cd /var/lib/xitcoin-bridge/coordinator", "relay.sqlite relay.sqlite-wal relay.sqlite-shm", '[ ! -L "$$f" ]',
+    'chgrp xitcoin-bridge-relay "$$f"', 'chmod 0640 "$$f"']) assert.ok(heal.includes(part), part);
+  const reconciler = await readFile(new URL("../ops/systemd/xitcoin-bridge-reconciler.service", import.meta.url), "utf8");
+  assert.match(reconciler, /^SupplementaryGroups=xitcoin-bridge-relay$/m);
+});

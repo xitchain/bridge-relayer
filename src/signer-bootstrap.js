@@ -4,13 +4,14 @@ import { isAbsolute, join } from "node:path";
 
 import { XITCOIN_TESTNET_ROUTE_ID, normalizeBytes32 } from "./protocol.js";
 import { TESTNET_ROUTE_ID } from "./preflight.js";
+import { connectBoundedCronosProviders } from "./cronos-source.js";
 import {
-  connectCronosProviders,
   connectXitcoinClients,
   decodeXitcoinOutboundBlock,
   decodeXitcoinOutboundTransaction,
 } from "./network.js";
 import { createApprovalRetirementVerifier } from "./approval-retirement.js";
+import { verifyPinnedRelease } from "./release.js";
 import { CronosRpcQuorum } from "./cronos-rpc.js";
 import { SignerApprovalJournal } from "./signer-journal.js";
 import { XitcoinRpcQuorum } from "./xitcoin-rpc.js";
@@ -56,12 +57,14 @@ function absolute(value, label) {
 }
 
 export function validateSignerConfig(input) {
-  const config = keys(object(input, "signer config"), ["version", "identity", "expectedAddress", "keystorePath", "journalPath", "listen", "policy", "cronos", "xitcoin"], "signer config");
+  const config = keys(object(input, "signer config"), ["version", "releaseCommit", "identity", "expectedAddress", "keystorePath", "journalPath", "listen", "policy", "cronos", "xitcoin"], "signer config");
   if (config.version !== 1) throw new Error("signer config version is unsupported");
   const listen = keys(object(config.listen, "listener"), ["host", "port"], "listener");
   const policy = keys(object(config.policy, "policy"), ["routeId", "cronosRouteId", "cronosChainId", "cronosVault", "maximumAmount", "maximumDeadlineSeconds"], "policy");
   const cronos = keys(object(config.cronos, "Cronos config"), ["rpcUrls", "confirmations", "maxBatch"], "Cronos config");
   const xitcoin = keys(object(config.xitcoin, "Xitcoin config"), ["rpcUrls", "restUrls", "chainId", "safetyLag", "maxBatch", "allowLoopbackHttp"], "Xitcoin config");
+  const releaseCommit = text(config.releaseCommit, "release commit");
+  if (!/^[0-9a-f]{40}$/.test(releaseCommit)) throw new Error("release commit is invalid");
   const identity = text(config.identity, "signer identity");
   if (!/^signer-[123]$/.test(identity)) throw new Error("signer identity is not canonical");
   const routeId = text(policy.routeId, "route ID");
@@ -72,6 +75,7 @@ export function validateSignerConfig(input) {
   if (cronosChainId !== 338) throw new Error("Cronos Testnet chain ID must be 338");
   const normalized = {
     version: 1,
+    releaseCommit,
     identity,
     expectedAddress: text(config.expectedAddress, "expected signer address"),
     keystorePath: absolute(config.keystorePath, "keystore path"),
@@ -87,7 +91,8 @@ export function validateSignerConfig(input) {
     },
     cronos: {
       rpcUrls: list(cronos.rpcUrls, "Cronos RPC URLs", 2).map((url) => text(url, "Cronos RPC URL")),
-      confirmations: integer(cronos.confirmations, "Cronos confirmations"),
+      // At least two, as the submitters: one block is never final enough.
+      confirmations: integer(cronos.confirmations, "Cronos confirmations", 2),
       maxBatch: integer(cronos.maxBatch ?? 500, "Cronos maximum batch"),
     },
     xitcoin: {
@@ -106,6 +111,17 @@ export function validateSignerConfig(input) {
     throw new Error("Xitcoin REST URLs must pair with the RPC URLs (two to four origins)");
   }
   return Object.freeze(normalized);
+}
+
+// The running signer must be the pinned release: resolved path, root
+// ownership, mode and trusted parents (release.js, as the submitter).
+export async function verifySignerRelease(config, modulePath, options = {}) {
+  const manifest = validateSignerConfig(config);
+  try {
+    return await verifyPinnedRelease({ releaseCommit: manifest.releaseCommit, modulePath, script: "signer-cli.js", ...options });
+  } catch {
+    throw new Error("signer release does not match its pinned manifest");
+  }
 }
 
 export async function loadSignerConfig(path, { open = openDefault, expectedOwnerUid = 0 } = {}) {
@@ -128,7 +144,7 @@ export async function loadSignerConfig(path, { open = openDefault, expectedOwner
 
 export async function buildSignerRuntime(config, {
   credentialsDirectory,
-  connectCronos = connectCronosProviders,
+  connectCronos = connectBoundedCronosProviders,
   connectXitcoin = connectXitcoinClients,
   makeCronosWatcher = (options) => new CronosFinalizedWatcher(options),
   makeXitcoinWatcher = (options) => new XitcoinFinalizedWatcher(options),

@@ -497,7 +497,10 @@ the same transport.
   with vault-compatible recovery bytes (`27`/`28`);
 - the recipient is a valid address other than zero, `0x...dEaD` and the vault;
   otherwise the transfer is `rejected` (the vault would refuse it forever) and
-  the queue moves on. Signers refuse such approvals too;
+  the queue moves on. Signers refuse such approvals too, and the coordinator
+  applies the signers' policy before asking them (such a burn is `failed`
+  with `recipient_not_allowed` and never approved), so this check is a last
+  line of defence;
 - the deadline leaves at least `minDeadlineMarginSeconds` against both the local
   clock and the latest block timestamp; otherwise its approval is handed back
   for re-issue (see the durable ledger section above);

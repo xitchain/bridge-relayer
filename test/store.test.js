@@ -87,3 +87,29 @@ test("release reference records the executing transaction once, only on completi
   assert.equal(completed.destination_ref, ours); assert.equal(completed.release_ref, release);
   store.close();
 });
+
+// Review regression: the refund migration wrote on every open, so opening a
+// store waited for (or failed on) a concurrent writer's lock.
+test("opening an up-to-date store never waits for a concurrent writer", async () => {
+  const { spawn } = await import("node:child_process");
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const directory = mkdtempSync(join(tmpdir(), "relay-open-"));
+  try {
+    const path = join(directory, "relay.sqlite");
+    new RelayStore(path).close();
+    const child = await new Promise((resolve, reject) => {
+      const process_ = spawn(process.execPath, ["--input-type=module", "-e", `import { DatabaseSync } from "node:sqlite";
+        const db = new DatabaseSync(${JSON.stringify(path)}); db.exec("BEGIN IMMEDIATE");
+        process.stdout.write("locked"); setTimeout(() => { db.exec("COMMIT"); db.close(); }, 2000);`], { stdio: ["ignore", "pipe", "inherit"] });
+      process_.stdout.once("data", () => resolve(process_)); process_.on("error", reject);
+    });
+    const started = Date.now();
+    const store = new RelayStore(path, { busyTimeoutMs: 5_000 });
+    assert.ok(Date.now() - started < 1_000, `open took ${Date.now() - started} ms`);
+    assert.equal(store.checkpoint("cronos"), undefined);
+    store.close();
+    await new Promise((resolve) => child.once("exit", resolve));
+  } finally { rmSync(directory, { recursive: true, force: true }); }
+});

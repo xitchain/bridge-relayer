@@ -37,6 +37,14 @@ the process must never select one provider silently.
   scan begins. Reject Cronos mainnet chain ID `25` in the testnet profile.
 - Reject catching-up Xitcoin nodes, redirects, oversized responses and malformed
   JSON instead of silently retrying a different interpretation.
+- Every chain read of the signers and the coordinator goes through the bounded
+  transport (`src/bounded-transport.js`): no redirect, `accept-encoding:
+  identity` (a compressed body is never inflated), one overall deadline per
+  request and bytes counted while streaming, before any JSON parsing. Their
+  Cronos watcher providers (`connectBoundedCronosProviders`) start only after
+  every origin answers `eth_chainId` with `338`; the Xitcoin clients use the
+  bounded GET transport. The preflight's ethers providers use the same
+  transport and also ask every origin for `eth_chainId`.
 - Supply the Xitcoin outbound-message decoder from the canonical chain schema.
   The transport deliberately does not guess event attribute names.
 - A well-formed Xitcoin outbound event whose values are not canonical (for
@@ -84,6 +92,13 @@ Operators must never delete a pending database merely to clear an error.
   the Cronos chain ID, the destination Xitcoin chain ID, vault, maximum amount
   and maximum deadline window on every signer. Set the maximum amount no higher
   than the chain route's `max_transfer_amount` and the vault's release limit.
+- Pin every signer's release with `releaseCommit` (40 lower-case hex) in its
+  configuration, as the coordinator and the submitters do: at start the
+  signer resolves its own module path (through `current`) and runs only from
+  `/opt/xitcoin-bridge-relayer/<releaseCommit>/src/signer-cli.js`, a
+  root-owned file that neither group nor others may write, under root-owned
+  parents with the same rule. The coordinator applies the same checks to
+  `coordinator-cli.js`. Configure `cronos.confirmations` of at least `2`.
 - Give every signer a durable approval journal (`journalPath`, an absolute path
   in a directory writable only by that signer, for example
   `/var/lib/xitcoin-bridge/signer-1-journal/approvals.sqlite`; the systemd
@@ -97,6 +112,11 @@ Operators must never delete a pending database merely to clear an error.
   approval or another signer's response is never sufficient evidence.
 - Treat source disagreement, a mismatched digest, a wrong signing account or an
   expired request as a hard rejection and emit no signature.
+- Every refusal has a stable code (`src/refusals.js`). The signer returns it
+  in the `x-refusal-code` response header (the body is always
+  `{"error":"request_rejected"}`) and writes one line
+  `{"event":"signer_request_refused","code":"..."}` to its journal; no
+  amount, address, digest, payload or credential is ever logged.
 - Configure every signer's `xitcoin.restUrls`: the REST API of the same
   operator as each entry of `xitcoin.rpcUrls`, in the same order (two to four
   origins). With them and `cronos.rpcUrls`, the signer verifies on the
@@ -126,18 +146,74 @@ the chain limits), but a deposit that is already locked follows this procedure:
 3. Blocked recipient, or a deposit the owner decides not to mint: refund on
    Cronos. The owner approves the refund in writing with the depositId, amount
    and original depositor. Each signer operator first closes the deposit in its
-   own journal (`npm run signer:journal -- close <journal> <attestation ID>
-   "refund <ticket>"`), which makes later mint approvals impossible; the
-   attestation ID is printed by `xitcoind query bridge source-deposit-key 25
-   <depositId>`. Two signers then sign a vault `Release` to the original
+   own journal, which makes later mint approvals impossible:
+
+   ```sh
+   npm run signer:journal -- close --config /etc/xitcoin-bridge/signer-N.json \
+     --deposit-id 0x<depositId> --reason "refund <ticket>"
+   ```
+
+   The tool reads the journal path and the Cronos chain ID (`338` on testnet)
+   from the signer's own configuration and computes the source key (the
+   chain's attestation ID) from the depositId itself; it refuses raw keys. It
+   prints the key: it must equal `xitcoind query bridge source-deposit-key 338
+   <depositId>` (never `25` on this deployment, which gives another key and
+   leaves the deposit open). `show` with the same options prints the journal
+   row. Two signers then sign a vault `Release` to the original
    depositor with `sourceBurnId = keccak256("xitcoin-bridge-refund-v1" ||
    depositId)`, which cannot collide with a chain burn request ID. The signer
    service cannot produce this signature (it only signs releases backed by a
    finalized Xitcoin burn), so the refund is a manual, reviewed signing step
-   outside the service. Mark the coordinator row `failed` with the refund
-   reference. Accounting stays balanced because the deposit was never minted.
-   A submitter `rejected` row (an invalid recipient) is handled the same way:
-   it is never re-issued and nothing automates the refund.
+   outside the service. Once the refund transaction is final, record it as
+   the coordinator's identity (`npm run coordinator:store --`, which reads
+   the store path from the coordinator's own configuration):
+
+   ```sh
+   # A failed row (a deposit the signers' policy refused):
+   npm run coordinator:store -- record-refund --config /etc/xitcoin-bridge/coordinator.json \
+     --source-chain cronos --source-ref 0x<depositId> --refund-tx 0x<release transaction>
+   # An approved or submitted row that can never mint (its submitter rejected
+   # it, for example an invalid recipient):
+   npm run coordinator:store -- record-refund --config /etc/xitcoin-bridge/coordinator.json \
+     --source-chain cronos --source-ref 0x<depositId> --refund-tx 0x<release transaction> \
+     --unmintable --signer-journals-closed
+   ```
+
+   `--unmintable` is accepted only when the row is still exactly its
+   persisted approval (no re-issue requested), that approval's deadline has
+   passed, and the Xitcoin origins show at a committed height that its
+   attestation was never used (the re-issue retirement check). The row then
+   becomes `failed` with the refund in one write. `--signer-journals-closed`
+   is the operator's statement that step 1 was done on every signer: without
+   it no new approval could be refused.
+
+   A Cronos refund is recorded only after every Cronos origin returns the
+   same receipt for `--refund-tx`: successful, at least `cronos.confirmations`
+   blocks deep, in the canonical block, with exactly one vault
+   `Released(refundBurnId(depositId), depositor, amount)` log paying exactly
+   the deposit amount (codes `refund_reverted`, `refund_not_final`,
+   `refund_not_canonical`, `refund_log_missing`, `refund_amount_mismatch`,
+   `refund_receipt_disagreement`, `refund_unavailable`). The record keeps the
+   log index: one transaction may refund several deposits (one log each), and
+   one log never settles two transfers, so the amounts recorded against a
+   transaction never exceed what it paid. Refunds recorded before this check
+   are kept as unverified records; several of them on one transaction are
+   reported when the store opens as a critical `refund_shared_unverified`
+   line on stderr (recording the refund again with the check attaches its
+   log).
+
+   Until a refund is recorded the reconciler counts a failed transfer as owed
+   (`refundPending`), so a refund executed but not recorded shows as a
+   deficit. This includes failed rows from before refusal codes (fail-safe:
+   possibly a false deficit, never a hidden one); the reconciler also raises
+   a `reconciliation_failed_unreviewed` warning every round (count and
+   amount) until each is reviewed. List them with
+   `npm run coordinator:store -- list-failed --config …` (status `refunded`,
+   `owed` or `unreviewed`); record the refund of one already refunded, or
+   confirm one still owed with `review-failed --config … --source-chain …
+   --source-ref …`. Upgrade step: run `list-failed` and handle every
+   `unreviewed` row before enabling `request_pause` on the reconciler,
+   otherwise an already refunded old row can request a pause.
 
 Outbound burns to the zero or `0x…dEaD` address are rejected by the chain
 before burning, because the vault refuses to release to them.
@@ -148,8 +224,48 @@ before burning, because the vault refuses to release to them.
 `outstanding_amount` plus in-flight transfers from the coordinator store:
 
 ```text
-vault locked = chain outstanding + deposits in flight + burns in flight + surplus
+vault locked = chain outstanding + deposits in flight + burns in flight
+             + refunds pending + unscanned deposits + surplus
 ```
+
+Every term but `surplus` is owed and is tracked explicitly: deposits in
+flight up to the Cronos height read, burns in flight, failed transfers whose
+refund is not recorded yet (`refundPending`), and deposits in Cronos blocks
+above the coordinator's checkpoint up to the height read
+(`unscannedDeposits`, read from the vault's `Deposited` logs in ranges of
+50 blocks, halved down to one block when an answer exceeds 16 logs; a deposit
+whose depositId is already a store row in any state but `reorged` is never
+counted again, a reorged deposit that reappears above the checkpoint is
+counted here once, and a depositId twice in one answer is unavailable;
+more than 2,000 blocks behind is `coordinator_scan_lagging`, unavailable).
+The coordinator writes the rows of a scanned range and its checkpoint in one
+transaction. After `blindRounds` (default 10) unreadable rounds in a row the
+reconciler raises a critical `reconciler_blind` alert, and again every
+`blindRounds` rounds until a round reads. All store reads of a round (rows,
+checkpoint, known depositIds) come from one read transaction. `supplyBacking` (vault locked minus every owed term other than
+the outstanding supply) below `chainOutstanding` is a deficit even when the
+vault holds more than the outstanding supply: a refund pending or an
+unscanned deposit never hides an unbacked mint. The deficit count resets only
+after `deficitRounds` healthy rounds in a row, so a deficit that comes and
+goes still reaches the pause request. The reconciler opens the coordinator
+store read-only for each round (no schema change, no write; an unreadable
+store is `relay_store_unavailable`) and its unit has no write access to the
+coordinator directory. While the coordinator runs, an ordinary read-only
+connection reads the committed WAL; once it stopped cleanly (no `-wal`
+left), the file is read with SQLite `immutable=1`, which needs no `-shm`, and
+the reading is discarded (`relay_store_changed`) if a `-wal` appeared or
+the file's device, inode, size or modification time changed between the
+open and the end of the round. A `-wal` left by a crash without a usable `-shm` is unavailable.
+Permissions: the coordinator runs with `Group=xitcoin-bridge-relay`,
+`UMask=0027` and `StateDirectoryMode=0750` (store files `0640`, directory
+`0750`); the reconciler is in that group through `SupplementaryGroups` and
+can only read. Keep nothing secret in the coordinator's state directory (its
+signer transport tokens are systemd credentials). Create the
+`xitcoin-bridge-relay` group before installing the units. Store files
+created before `UMask=0027` (mode `0600`) are fixed at every coordinator
+start by the unit's `ExecStartPre`, which runs as the coordinator user (it
+owns them and has that group), never as root, and skips symbolic links. It
+covers the default `statePath` (`/var/lib/xitcoin-bridge/coordinator/relay.sqlite`).
 
 What exists: the comparison, alerts, a pause request after a configurable
 number of consecutive deficits, and the two read-only chain readers behind
@@ -180,7 +296,7 @@ alert in the journal, and the last round in `statusPath` for health checks.
 It holds no key. Its only mode is `dry_run`, which only alerts
 (`pause_request_dry_run`); the guardian must still sign and submit any pause on
 each chain. A
-surplus (for example a donated or refunded-pending deposit) is a warning only.
+surplus (tokens sent to the vault outside `deposit()`) is a warning only.
 
 A failed read is never evidence of a deficit; it neither counts towards nor
 resets the consecutive-deficit count, and it never requests a pause:
@@ -256,8 +372,35 @@ activation.
   instead records `release_unverified` or halts on mismatching evidence,
   review it as in [Reviewing non-blocking rows](#reviewing-non-blocking-rows).
   Never re-issue by hand.
+- Approval refusals and failures are per transfer (see
+  [PROTOCOL.md](PROTOCOL.md#approval-coordinator)). Each cycle writes one line
+  with `approved`, `refused`, `deferred` and `inBackoff`, and for every
+  deferred transfer its source reference, code, attempt count, next retry
+  time and the signers' refusal codes. A transfer the signers' policy can never
+  approve becomes `failed` and is reported once on stderr as
+  `{"alert":"transfer_refused","severity":"critical","sourceChain":...,"sourceRef":...,"code":...}`:
+  follow the refund procedure below. Set the coordinator's
+  `policy.maximumAmount` equal to every signer's `policy.maximumAmount`; a
+  deposit above it is refused (and refunded), not held. The coordinator
+  checks this at startup: it asks each signer `GET /v1/policy` (same bearer
+  token as `/v1/approve`, public values only:
+  `{"maximumAmount":"…","maximumDeadlineSeconds":…}`) and refuses to start
+  with `signer_maximum_amount_mismatch` if any answering signer has another
+  ceiling, `signer_deadline_window_too_short` if one's deadline window is
+  shorter than `approvalWindowSeconds`, or `signer_policy_unavailable` if
+  fewer than two answer. A signer down at startup is checked at the next
+  coordinator restart: restart the coordinator after changing any signer's
+  policy. A transfer that stays
+  deferred for many attempts (`attempts` in the cycle line) needs the same
+  review as an unavailable signer. A re-issue that fails unexpectedly is
+  reported as a critical `reissue_failed` alert with its source reference and
+  a stable code (`reissue_request_invalid`, `reissue_source_mismatch`,
+  `reissue_retirement_failed`, `reissue_store_conflict`, or the error's own
+  code; never its message) and never stops the cycle.
 - A critical watcher, approval or submission worker failure halts the runtime;
-  operators must investigate instead of skipping the failed stage.
+  operators must investigate instead of skipping the failed stage. The
+  coordinator then writes `{"event":"coordinator_stopped","stage":...,"reason":...}`
+  with a stable reason code (never a message, URL or payload).
 - `/livez` reports process liveness. `/readyz` becomes successful only after
   every worker has completed recently and successfully. Health output contains
   no payload, signature, endpoint, credential or raw error message.

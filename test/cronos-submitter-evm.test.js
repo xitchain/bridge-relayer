@@ -480,11 +480,11 @@ test("an approval that expired before submission is re-issued only after the vau
     routeId: XITCOIN_TESTNET_ROUTE_ID, cronosRouteId: TESTNET_ROUTE_ID, cronosChainId: 338, cronosVault: bridge.vault,
     xitcoinChainId: "xitcoin-testnet-v2-1", signerSetVersion: 1, deadlineUnix });
   const coordinator = (nowUnix) => returnExpiredApprovals({ store, build, nowUnix, windowSeconds: 1_800, verifyRetired: signerSet.verifyRetirement });
-  assert.deepEqual(await coordinator(now), { returned: 0, processedElsewhere: 0, waiting: ["deadline_not_passed"] });
+  assert.deepEqual(await coordinator(now), { returned: 0, processedElsewhere: 0, waiting: ["deadline_not_passed"], failed: [] });
   assert.equal(facts.relay(burn).state, "approved");
   await chain.rpc("evm_increaseTime", [APPROVAL_REISSUE_GRACE_SECONDS + 120]);
   await facts.mine(4);
-  assert.deepEqual(await coordinator(now), { returned: 1, processedElsewhere: 0, waiting: [] });
+  assert.deepEqual(await coordinator(now), { returned: 1, processedElsewhere: 0, waiting: [], failed: [] });
   assert.equal(facts.relay(burn).state, "finalized");
   // Signers sign the explicit re-issue only after their own check on the vault.
   const request = store.approvalRequest("xitcoin", burn.requestId);
@@ -520,8 +520,8 @@ test("a given-up approval used by leaked signatures before its deadline complete
     routeId: XITCOIN_TESTNET_ROUTE_ID, cronosRouteId: TESTNET_ROUTE_ID, cronosChainId: 338, cronosVault: bridge.vault,
     xitcoinChainId: "xitcoin-testnet-v2-1", signerSetVersion: 1, deadlineUnix });
   const coordinator = () => returnExpiredApprovals({ store, build, nowUnix: now, windowSeconds: 1_800, verifyRetired: signerSet.verifyRetirement });
-  assert.deepEqual(await coordinator(), { returned: 0, processedElsewhere: 1, waiting: ["transfer_processed"] });
-  assert.deepEqual(await coordinator(), { returned: 0, processedElsewhere: 0, waiting: ["awaiting_release_elsewhere"] });
+  assert.deepEqual(await coordinator(), { returned: 0, processedElsewhere: 1, waiting: ["transfer_processed"], failed: [] });
+  assert.deepEqual(await coordinator(), { returned: 0, processedElsewhere: 0, waiting: ["awaiting_release_elsewhere"], failed: [] });
   // The submitter completes it from the verified Released event of that transaction.
   const report = await rt.runOnce();
   assert.deepEqual([report.action, report.releaseHash], ["released_elsewhere", foreign]);
