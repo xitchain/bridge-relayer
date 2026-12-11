@@ -47,3 +47,16 @@ export async function buildSubmitterRuntime(options, dependencies = {}) {
   const build = dependencies.buildCronos ?? buildCronosSubmitterRuntime;
   return build(manifest, { credentialsDirectory: options.credentialsDirectory, ...dependencies.cronos });
 }
+
+// The daily MsgCollectOutboundFees of the Xitcoin testnet submitter account
+// (src/xitcoin-fee-collector.js): same manifest, key and broadcast ledger.
+export async function buildFeeCollectorRuntime(options, dependencies = {}) {
+  const manifest = await verifiedManifest(options, dependencies);
+  if (manifest.mode !== "testnet" || manifest.destination !== "xitcoin") {
+    const error = new Error("fee collection needs the Xitcoin testnet submitter manifest");
+    error.code = "SUBMITTER_UNAVAILABLE";
+    throw error;
+  }
+  const { buildFeeCollectorRuntime: build } = await import("./xitcoin-fee-collector.js");
+  return (dependencies.buildCollector ?? build)(manifest, { credentialsDirectory: options.credentialsDirectory, ...dependencies.xitcoin });
+}

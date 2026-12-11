@@ -26,6 +26,12 @@ export const XITCOIN_TESTNET_CHAIN_ID = "xitcoin-testnet-v2-1";
 export const XITCOIN_CHAIN_SCHEMA_COMMIT = "cfe743d4f39d4f9e77ba4f0257ea3e3f21800dff";
 export const XITCOIN_MAINNET_CHAIN_ID = "xitcoin";
 export const MSG_SUBMIT_ATTESTATION = "/cosmos.evm.bridge.v1.MsgSubmitAttestation";
+// Pays the matured outbound commissions held by the bridge module to the fee
+// collector (pos-chain #130, upgrade xitcoin-bridge-hardening-v3): anyone may
+// send it, at most 100 commissions per message.
+export const MSG_COLLECT_OUTBOUND_FEES = "/cosmos.evm.bridge.v1.MsgCollectOutboundFees";
+const MSG_COLLECT_OUTBOUND_FEES_RESPONSE = "/cosmos.evm.bridge.v1.MsgCollectOutboundFeesResponse";
+const MESSAGE_TYPES = new Set([MSG_SUBMIT_ATTESTATION, MSG_COLLECT_OUTBOUND_FEES]);
 export const ETH_SECP256K1_PUBKEY = "/cosmos.evm.crypto.v1.ethsecp256k1.PubKey";
 export const FEE_DENOM = "axtc";
 export const SIGN_MODE_DIRECT = 1n;
@@ -89,6 +95,12 @@ export function encodeSubmitAttestation(message) {
   ]);
 }
 
+// MsgCollectOutboundFees{submitter = 1}.
+export function encodeCollectOutboundFees({ submitter }) {
+  if (typeof submitter !== "string" || !/^xtc1[02-9ac-hj-np-z]{38}$/.test(submitter)) throw failure();
+  return bytesField(1, submitter);
+}
+
 function any(typeUrl, value) { return Buffer.concat([bytesField(1, typeUrl), bytesField(2, value)]); }
 
 export function compressedPublicKey(value) {
@@ -102,13 +114,19 @@ export function compressedPublicKey(value) {
 }
 
 // TxBody, AuthInfo and SignDoc for one signer, SIGN_MODE_DIRECT, one fee coin.
-export function buildXitcoinSignDoc({ messageBytes, publicKey, accountNumber, sequence, gasLimit, feeAmount, chainId }) {
+// A MsgCollectOutboundFees transaction also carries TxBody.timeout_height (3),
+// so that once that height passes it can never be included.
+export function buildXitcoinSignDoc({ messageBytes, publicKey, accountNumber, sequence, gasLimit, feeAmount, chainId,
+  typeUrl = MSG_SUBMIT_ATTESTATION, timeoutHeight = "0" }) {
   if (!Buffer.isBuffer(messageBytes) || !messageBytes.length || messageBytes.length > 8_192) throw failure();
+  if (!MESSAGE_TYPES.has(typeUrl)) throw failure();
+  const timeout = uint(timeoutHeight);
+  if ((typeUrl === MSG_COLLECT_OUTBOUND_FEES) !== (timeout !== 0n)) throw failure();
   if (chainId !== XITCOIN_TESTNET_CHAIN_ID) throw failure();
   const key = compressedPublicKey(publicKey);
   const gas = uint(gasLimit);
   if (gas === 0n) throw failure();
-  const body = bytesAlways(1, any(MSG_SUBMIT_ATTESTATION, messageBytes));
+  const body = Buffer.concat([bytesAlways(1, any(typeUrl, messageBytes)), uintField(3, timeout)]);
   const signerInfo = Buffer.concat([
     bytesAlways(1, any(ETH_SECP256K1_PUBKEY, bytesField(1, key))),
     bytesAlways(2, bytesAlways(1, uintField(1, SIGN_MODE_DIRECT))),
@@ -343,6 +361,30 @@ export function verifyXitcoinSignature({ bodyBytes, authInfoBytes, chainId, acco
 // SimulateRequest{tx_bytes = 2} and the gas of SimulateResponse{gas_info = 1
 // {gas_wanted = 1, gas_used = 2}}, for an ABCI query of the tx service.
 export function encodeSimulateRequest(txBytes) { return bytesField(2, txBytes); }
+// SimulateResponse of one MsgCollectOutboundFees: the gas used and, from
+// result (2) msg_responses (4), MsgCollectOutboundFeesResponse{count = 1,
+// amount = 2}: how many matured commissions it would pay and their total.
+export function decodeSimulateCollect(bytes) {
+  const response = read(bytes);
+  only(response, { 1: 2, 2: 2 });
+  const gasInfo = read(single(response, 1) ?? Buffer.alloc(0));
+  only(gasInfo, { 1: 0, 2: 0 });
+  const gasUsed = single(gasInfo, 2) ?? 0n;
+  if (gasUsed === 0n) throw failure();
+  const result = read(single(response, 2) ?? Buffer.alloc(0));
+  const responses = result.filter((item) => item.field === 4);
+  if (responses.length !== 1 || responses[0].wire !== 2) throw failure();
+  const message = read(responses[0].value);
+  only(message, { 1: 2, 2: 2 });
+  if (text(single(message, 1)) !== MSG_COLLECT_OUTBOUND_FEES_RESPONSE) throw failure();
+  const fields = read(single(message, 2) ?? Buffer.alloc(0));
+  only(fields, { 1: 0, 2: 2 });
+  const count = single(fields, 1) ?? 0n;
+  const amount = text(single(fields, 2)) || "0";
+  if (count > 100n || !/^(0|[1-9][0-9]{0,77})$/.test(amount) || (count === 0n) !== (amount === "0")) throw failure();
+  return Object.freeze({ gasUsed, count: Number(count), amount });
+}
+
 export function decodeSimulateGasUsed(bytes) {
   const response = read(bytes);
   only(response, { 1: 2, 2: 2 });

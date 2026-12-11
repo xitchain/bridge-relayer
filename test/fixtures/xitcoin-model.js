@@ -74,7 +74,13 @@ export function xitcoinModel({ origins = 2 } = {}) {
         const gas = state.simulation.gasUsed;
         const varint = (value) => { const out = []; do { out.push(Number(value & 127n) | (value > 127n ? 128 : 0)); value >>= 7n; } while (value); return out; };
         const info = Buffer.from([0x08, 0x01, 0x10, ...varint(gas)]);
-        return { response: { code: 0, value: Buffer.concat([Buffer.from([0x0a, info.length]), info]).toString("base64"), height: String(state.height) } };
+        const field = (number, bytes) => Buffer.concat([Buffer.from([number * 8 + 2, ...varint(BigInt(bytes.length))]), bytes]);
+        // MsgCollectOutboundFees: result.msg_responses = [MsgCollectOutboundFeesResponse{count, amount}].
+        const result = state.simulation.collect ? field(2, field(4, Buffer.concat([
+          field(1, Buffer.from("/cosmos.evm.bridge.v1.MsgCollectOutboundFeesResponse")),
+          field(2, Buffer.concat([state.simulation.collect.count ? Buffer.from([0x08, ...varint(BigInt(state.simulation.collect.count))]) : Buffer.alloc(0),
+            state.simulation.collect.amount !== "0" ? field(2, Buffer.from(state.simulation.collect.amount)) : Buffer.alloc(0)]))]))) : Buffer.alloc(0);
+        return { response: { code: 0, value: Buffer.concat([Buffer.from([0x0a, info.length]), info, result]).toString("base64"), height: String(state.height) } };
       }
       default: throw new Error(`unexpected method ${method}`);
     }

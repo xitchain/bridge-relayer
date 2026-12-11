@@ -1161,6 +1161,47 @@ behaviour under power loss. The testnet's fee parameters, its REST and RPC
 providers and the v2 upgrade itself must still be confirmed in the controlled
 canary.
 
+### Payout of the outbound commissions
+
+From `xitcoin-bridge-hardening-v3` (pos-chain #130) every outbound transfer
+pays a commission that `x/bridge` holds for 7 days; matured commissions are
+paid to the chain's fee collector only by `MsgCollectOutboundFees`, which
+anyone may send (at most 100 per message). The outbound event's `amount` is
+the net amount, burned and released, so the relayer needs no other change.
+
+`submitter-cli.js collect-fees xitcoin <manifest>` sends that message once
+from the Xitcoin submitter account (`src/xitcoin-fee-collector.js`), with the
+submitter's manifest, keystore credential and broadcast ledger:
+
+- the account's sequences belong to the ledger, so the payout runs only while
+  it holds the ledger's lease (the running submitter keeps it: the systemd
+  unit stops the submitter first), only when no transfer row holds bytes at a
+  sequence or awaits review (`signed`, `broadcast`, `failed`, `halted`), and
+  only when the chain's sequence equals the ledger's next nonce (otherwise
+  `account_sequence_not_owned`);
+- it simulates the message on every origin and sends nothing when every
+  origin refuses it (`collect_unavailable`, for example before the upgrade),
+  when nothing has matured (`nothing_to_collect`), or above the manifest's
+  gas, gas price and fee caps or the account balance;
+- the transaction carries `timeout_height` = tip + 30, and its hash, sequence
+  and timeout height are written to `collect-outbound-fees.json` next to the
+  ledger before it is broadcast;
+- it waits up to 8 minutes for the outcome: included on every origin with
+  the account's `acc_seq` event, the consumed sequence is recorded in the
+  ledger (`recordAccountTransaction`, at the next nonce only) and the file is
+  removed (a message that failed after consuming the sequence is reported as
+  `collect_failed_on_chain`); never included, the sequence unused on every
+  origin after the timeout height, the file is removed (`dropped`);
+  otherwise `collect_outcome_unsettled` stops it with the file kept, and the
+  next run settles that transaction before anything else.
+
+`ops/systemd/xitcoin-bridge-collect-fees-xitcoin-testnet.timer` runs it daily.
+Its service stops `xitcoin-bridge-submitter-xitcoin-testnet.service` when it
+is running and starts it again afterwards, unless a payout is left unsettled
+(then the submitter would see a sequence it does not own; an operator
+settles the payout first by running the unit again). A submitter that was
+not running (a halt under review) is never started by it.
+
 ### Switching to 64-byte signatures before the hardening-v2 upgrade
 
 This release signs Cosmos transactions with 64-byte `R || S`. That is the only

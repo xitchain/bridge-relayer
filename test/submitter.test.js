@@ -400,6 +400,29 @@ test("CLI start runs until SIGTERM, closes state and reports only stable error c
   assert.doesNotMatch(errors, /Contains|https/);
 });
 
+test("CLI collect-fees runs one Xitcoin payout, prints its result and closes; never for Cronos", async () => {
+  let output = "", errors = "", closed = 0, builds = 0;
+  const common = { stdout: { write: (x) => { output += x; } }, stderr: { write: (x) => { errors += x; } },
+    credentialsDirectory: "/run/credentials/x", build: async () => { throw new Error("not the submitter"); } };
+  const buildCollector = async (options) => {
+    builds++;
+    assert.equal(options.destination, "xitcoin");
+    assert.equal(options.credentialsDirectory, "/run/credentials/x");
+    return { runOnce: async () => ({ action: "skipped", code: "nothing_to_collect" }), close: () => { closed++; } };
+  };
+  assert.equal(await runSubmitterCli(["collect-fees", "xitcoin", "/etc/config"], { ...common, buildCollector }), 0);
+  assert.deepEqual(JSON.parse(output), { action: "skipped", code: "nothing_to_collect" });
+  assert.equal(closed, 1);
+  assert.equal(await runSubmitterCli(["collect-fees", "cronos", "/etc/config"], { ...common, buildCollector }), 1);
+  assert.equal(builds, 1);
+  const failing = async () => ({ runOnce: async () => { throw Object.assign(new Error("https://k@rpc"), { code: "account_sequence_not_owned" }); },
+    close: () => { closed++; } });
+  assert.equal(await runSubmitterCli(["collect-fees", "xitcoin", "/etc/config"], { ...common, buildCollector: failing }), 1);
+  assert.match(errors, /account_sequence_not_owned/);
+  assert.doesNotMatch(errors, /https/);
+  assert.equal(closed, 2);
+});
+
 test("only conditions that persist nothing are temporary stops; halts and identity errors still stop", async () => {
   const { isTemporaryStop } = await import("../src/cronos-submitter.js");
   const { SubmissionHalt, SubmissionUnavailable } = await import("../src/durable-broadcast.js");

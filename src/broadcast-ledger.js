@@ -487,6 +487,24 @@ export class BroadcastLedger {
     } catch { throw failure(); }
   }
 
+  // A transaction of this account sent outside the transfer engine (the daily
+  // MsgCollectOutboundFees) consumed `nonce`. Accepted only from the lease
+  // holder, at the ledger's next nonce, and while no transfer holds bytes at a
+  // sequence or awaits review, so the engine's own sequence check stays exact.
+  recordAccountTransaction(lease, nonce) {
+    if (!Number.isSafeInteger(nonce) || nonce < 0) throw failure();
+    return this.#transaction(() => {
+      const open = this.#database.prepare(`SELECT count(*) AS n FROM transfers
+        WHERE state IN ('signed', 'broadcast', 'failed', 'halted')`).get().n;
+      if (open !== 0) throw failure();
+      const account = this.#database.prepare("SELECT next_nonce FROM account_nonce WHERE id = 1").get();
+      if (account && account.next_nonce !== nonce) throw failure();
+      if (account) this.#database.prepare("UPDATE account_nonce SET next_nonce = ? WHERE id = 1").run(nonce + 1);
+      else this.#database.prepare("INSERT INTO account_nonce VALUES (1, ?)").run(nonce + 1);
+      return Object.freeze({ nextNonce: nonce + 1 });
+    }, lease);
+  }
+
   // Exclusive claim. A claimed row has no bytes and was never sent, so it may be
   // rebound to a re-issued approval; once bytes exist the approval is permanent.
   claim(lease, input) {
