@@ -1,4 +1,4 @@
-import { AbiCoder, Interface, concat, getAddress, keccak256, toUtf8Bytes, zeroPadValue } from "ethers";
+import { AbiCoder, Interface, getAddress, keccak256, zeroPadValue } from "ethers";
 
 import { CronosRpcQuorum } from "./cronos-rpc.js";
 import { normalizeBytes32 } from "./protocol.js";
@@ -16,8 +16,10 @@ export class RefundUnproven extends Error {
   constructor(code) { super(code); this.name = "RefundUnproven"; this.code = code; }
 }
 
+// The vault's own `refundBurnId(depositId)` (contracts main):
+// keccak256(abi.encode("XITCOIN_BRIDGE_REFUND_V1", depositId)).
 export function refundBurnId(depositId) {
-  return keccak256(concat([toUtf8Bytes("xitcoin-bridge-refund-v1"), normalizeBytes32(depositId)]));
+  return keccak256(AbiCoder.defaultAbiCoder().encode(["string", "bytes32"], ["XITCOIN_BRIDGE_REFUND_V1", normalizeBytes32(depositId)]));
 }
 
 export function createRefundVerifier({ cronos, cronosVault, cronosConfirmations }) {

@@ -149,12 +149,15 @@ export function xitcoinBurn({ index, recipient, amount, height = 50 }) {
 // Synthetic local keys only: never fund or use these accounts on a network.
 export const localKeys = Object.freeze({
   deployer: new SigningKey(`0x${"06".padStart(64, "0")}`), submitter: new SigningKey(`0x${"05".padStart(64, "0")}`),
-  guardian: new SigningKey(`0x${"04".padStart(64, "0")}`),
+  guardian: new SigningKey(`0x${"04".padStart(64, "0")}`), recovery: new SigningKey(`0x${"07".padStart(64, "0")}`),
 });
+// Contracts main: delay of queued actions (resume, limit increases, guardian
+// changes, rotations) and of a recovery proposal, in seconds.
+export const MAIN_GOVERNANCE = Object.freeze({ limitIncreaseDelay: 600, recoveryDelay: 1_200 });
 export const localAddress = (key) => computeAddress(key.publicKey);
 
 export async function deployBridge(chain, artifacts, { routeId, signers, version = "testnet", liquidity = 10n ** 21n,
-  maxRelease = 10n ** 20n, dailyLimit = 5n * 10n ** 20n }) {
+  maxRelease = 10n ** 20n, dailyLimit = 5n * 10n ** 20n, startPaused = false }) {
   const provider = new JsonRpcProvider(chain.url, undefined, { staticNetwork: true, cacheTimeout: -1 });
   for (const key of Object.values(localKeys)) await chain.rpc("anvil_setBalance", [localAddress(key), "0x56bc75e2d63100000"]);
   const deployer = new Wallet(localKeys.deployer.privateKey, provider);
@@ -163,7 +166,11 @@ export async function deployBridge(chain, artifacts, { routeId, signers, version
   await token.waitForDeployment();
   const args = [await token.getAddress(), routeId, signers, localAddress(localKeys.guardian), maxRelease, dailyLimit];
   if (version === "main") args.push(maxRelease, dailyLimit, liquidity * 2n);
-  args.push(false);
+  args.push(startPaused);
+  if (version === "main") {
+    args.push({ limitIncreaseDelay: MAIN_GOVERNANCE.limitIncreaseDelay, recoveryAdmin: localAddress(localKeys.recovery),
+      recoveryDelay: MAIN_GOVERNANCE.recoveryDelay });
+  }
   const vault = await new ContractFactory(artifacts.vault.abi, artifacts.vault.bytecode, deployer).deploy(...args);
   await vault.waitForDeployment();
   await (await token.mint(await vault.getAddress(), liquidity)).wait();

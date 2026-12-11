@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { AbiCoder, Interface, zeroPadValue } from "ethers";
+import { AbiCoder, Interface, keccak256, zeroPadValue } from "ethers";
 
 import { CronosRpcQuorum } from "../src/cronos-rpc.js";
 import { createRefundVerifier, refundBurnId } from "../src/refund-verifier.js";
@@ -57,4 +57,11 @@ test("a refund that is not exactly proven is refused with a stable code", async 
   for (const [options, code] of cases) {
     await assert.rejects(verifier(options)(input), (error) => error.code === code, code);
   }
+});
+
+test("the refund burn id is the vault's: keccak256(abi.encode(\"XITCOIN_BRIDGE_REFUND_V1\", depositId))", () => {
+  // Independent encoding: string offset, bytes32, string length, padded tag.
+  const tag = Buffer.from("XITCOIN_BRIDGE_REFUND_V1").toString("hex").padEnd(64, "0");
+  const encoded = `0x${"40".padStart(64, "0")}${"01".repeat(32)}${(24).toString(16).padStart(64, "0")}${tag}`;
+  assert.equal(refundBurnId(depositId), keccak256(encoded));
 });
