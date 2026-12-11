@@ -160,8 +160,10 @@ the chain limits), but a deposit that is already locked follows this procedure:
    <depositId>` (never `25` on this deployment, which gives another key and
    leaves the deposit open). `show` with the same options prints the journal
    row. Two signers then sign a vault `Release` to the original
-   depositor with `sourceBurnId = keccak256("xitcoin-bridge-refund-v1" ||
-   depositId)`, which cannot collide with a chain burn request ID. The signer
+   depositor with `sourceBurnId = refundBurnId(depositId) =
+   keccak256(abi.encode("XITCOIN_BRIDGE_REFUND_V1", depositId))` (the vault's
+   own view on contracts main, BRIDGE_VAULT.md), which cannot collide with a
+   chain burn request ID. The signer
    service cannot produce this signature (it only signs releases backed by a
    finalized Xitcoin burn), so the refund is a manual, reviewed signing step
    outside the service. Once the refund transaction is final, record it as
@@ -438,11 +440,64 @@ review them as described in
 transaction is recorded as `released_elsewhere` with that transaction.
 [SUBMITTERS.md](SUBMITTERS.md) lists the remaining gaps.
 
+### Vault events
+
+The reconciler also watches the vault's governance events (the Runbook table
+of `BRIDGE_VAULT.md` in the contracts repository), at the Cronos height
+`cronos.confirmations` below the tip on which every origin agrees, with
+`src/vault-events.js`. Each new event is a `vault_event` alert carrying the
+event name, its arguments, block, transaction and log index:
+
+| Event | Severity |
+| --- | --- |
+| `LimitIncreaseQueued`, `DepositLimitIncreaseQueued`, `SignerRotationQueued`, `ResumeQueued`, `GuardianChangeQueued` | critical |
+| `RecoveryRotationProposed`, `RecoveryRotationVetoed`, `QueuedActionCancelled` (with `reason`: `Guardian`, `Superseded`, `SignerSetChanged`, `RecoveryAdmin`, `GuardianChanged`) | critical |
+| `VaultPaused`, `VaultUnpaused`, `VaultResumed` | critical |
+| `SignersRotated`, `GuardianChanged` (deployed testnet vault, applied at once) | critical |
+| `LimitsUpdated`, `DepositLimitsUpdated`, `*Executed`, `GuardianChangeWithdrawn`, `ForeignTokenRescued` | warning |
+
+The scanned height and the 50 latest events are kept in `vaultEventsPath`
+(default `vault-events.json` next to `statusPath`), so a restart neither
+misses nor repeats an event. Without that file the scan starts at
+`cronos.vaultEventsStartBlock` (set it to the vault's deployment block) or, if
+unset, at the current finalized height. At most 2,000 blocks are read per
+round (ranges of 50 blocks, halved down to one block when an answer exceeds 16
+logs); a watcher further behind reports `vault_events_catching_up` (warning,
+with `behind`). An unreadable round is `vault_events_unavailable` (warning);
+`blindRounds` of them in a row raise `vault_events_blind` (critical). The
+status file carries `vaultEvents` (the latest events, each with a stable `id`
+`transactionHash:logIndex`), `vaultEventsScannedTo` and `vaultEventsBehind`.
+
+`ops/alerte/xitcoin-bridge-alerte` is the Discord alert script run every
+minute by `xitcoin-bridge-alerte.timer` on the reconciler host (install it as
+`/usr/local/bin/xitcoin-bridge-alerte`, mode `0755`, owned by root). It posts
+each new entry of `vaultEvents` once (identifiers already sent are kept in
+`/var/lib/xitcoin-bridge/alerte/evenements-vus`) and, as before, every change
+of the reconciliation status. On first install it posts the events already
+listed. `paused()` remains the submitters' only pause signal: a quorum
+`resume` on contracts main only queues (`ResumeQueued`); the vault stays
+paused until `executeResume` after `limitIncreaseDelay`, and the guardian or
+the recovery admin can cancel it meanwhile.
+
 ## Cronos testnet submitter
 
 - Run it only from a root-owned `testnet` manifest pinned to chain ID `338`,
   the deployed vault, its runtime code hash, the signer set and version, and a
   dedicated submitter account used by no other program.
+- A release whose recipient the vault refuses forever (zero, `0x…dEaD`, the
+  vault, or on contracts main the canonical asset) is `rejected` for that
+  transfer alone (`invalid_recipient`). When a simulated release reverts with
+  the same custom error on every origin, the error decides
+  (`src/vault-abi.js`): `EnforcedPause` holds the route (`route_paused`);
+  limits, liquidity, an expired approval or a replay flag defer the transfer
+  with that condition's code; `InvalidAddress`, `InvalidAmount` and
+  `InvalidRoute` reject it; an invalid quorum signature, an unsupported token
+  behaviour or any governance error (`UnauthorizedCanceller`,
+  `RecoveryAdminCancelLimitReached`, `RecoveryProposalBlocked`,
+  `VetoDisabledWhilePaused`, `RecoveryInProgress`, …), which a release cannot
+  raise, halts for review. A revert without data, with an unknown error or
+  with different errors on different origins keeps the generic
+  `release_simulation_reverted` deferral.
 - Keep the submitter key in an encrypted keystore owned by the submitter
   identity; pass its password only as the encrypted systemd credential
   `keystore-password`.
