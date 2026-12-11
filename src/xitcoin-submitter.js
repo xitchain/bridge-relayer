@@ -696,7 +696,7 @@ export async function buildXitcoinSubmitterRuntime(manifest, { credentialsDirect
   }
 }
 
-function bech32Bytes(value) {
+export function bech32Bytes(value) {
   const charset = "qpzry9x8gf2tvdw0s3jn54khce6mua7l";
   let accumulator = 0, bits = 0;
   const bytes = [];

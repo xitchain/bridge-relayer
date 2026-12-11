@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { types } from "node:util";
 import { getAddress } from "ethers";
 import { TransportError, boundedRequest, endpoint, parseBoundedJson, TRANSPORT_LIMITS } from "./bounded-transport.js";
-import { ETH_SECP256K1_PUBKEY, FEE_DENOM, XITCOIN_MAINNET_CHAIN_ID, XITCOIN_TESTNET_CHAIN_ID, decodeSimulateGasUsed,
+import { ETH_SECP256K1_PUBKEY, FEE_DENOM, XITCOIN_MAINNET_CHAIN_ID, XITCOIN_TESTNET_CHAIN_ID, decodeSimulateCollect, decodeSimulateGasUsed,
   encodeSimulateRequest } from "./xitcoin-transaction.js";
 import { nodeFetch } from "./node-fetch.js";
 
@@ -180,6 +180,17 @@ export function normalizeSimulation(value) {
   try { gasUsed = decodeSimulateGasUsed(base64(response.value, 1_048_576)); } catch { throw invalid(); }
   if (gasUsed > U64) throw invalid();
   return Object.freeze({ failed: false, gasUsed: gasUsed.toString() });
+}
+
+// The same, for one MsgCollectOutboundFees: gas used, commissions it would pay.
+export function normalizeCollectSimulation(value) {
+  const response = has(has(value, ["response"]).response, ["code"]);
+  if (!Number.isSafeInteger(response.code) || response.code < 0) throw invalid();
+  if (response.code !== 0) return Object.freeze({ failed: true });
+  let decoded;
+  try { decoded = decodeSimulateCollect(base64(response.value, 1_048_576)); } catch { throw invalid(); }
+  if (decoded.gasUsed > U64) throw invalid();
+  return Object.freeze({ failed: false, gasUsed: decoded.gasUsed.toString(), count: decoded.count, amount: decoded.amount });
 }
 
 const PARAMS = ["authority", "native_denom", "max_supply", "required_approvals", "signer_set_size", "chain_id",
@@ -468,6 +479,17 @@ export class XitcoinRpcQuorum {
     if (values.every((value) => value.failed)) return Object.freeze({ failed: true, gasUsed: [] });
     if (values.some((value) => value.failed)) throw new XitcoinRpcDisagreement();
     return Object.freeze({ failed: false, gasUsed: Object.freeze(values.map((value) => BigInt(value.gasUsed))) });
+  }
+
+  // A MsgCollectOutboundFees simulation on every origin: failed only when every
+  // origin reports an execution failure (for example before the upgrade that
+  // adds the message); mixed answers or any transport failure are temporary.
+  async simulateCollectEach(txBytes) {
+    const values = await this.each(this.#simulate(txBytes), normalizeCollectSimulation);
+    if (values.every((value) => value.failed)) return Object.freeze({ failed: true });
+    if (values.some((value) => value.failed)) throw new XitcoinRpcDisagreement();
+    return Object.freeze({ failed: false, gasUsed: Object.freeze(values.map((value) => BigInt(value.gasUsed))),
+      counts: Object.freeze(values.map((value) => value.count)), amounts: Object.freeze(values.map((value) => value.amount)) });
   }
 
   // Execution verdict decided by a strict majority of origins.

@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { buildSubmitterRuntime, inspectSubmitter } from "./submitter-bootstrap.js";
+import { buildFeeCollectorRuntime, buildSubmitterRuntime, inspectSubmitter } from "./submitter-bootstrap.js";
 
 const SAFE_CODE = /^[a-z][a-z0-9_]{0,63}$/;
 
 export async function runSubmitterCli(args, { modulePath = fileURLToPath(import.meta.url),
-  inspect = inspectSubmitter, build = buildSubmitterRuntime,
+  inspect = inspectSubmitter, build = buildSubmitterRuntime, buildCollector = buildFeeCollectorRuntime,
   stdout = process.stdout, stderr = process.stderr,
   credentialsDirectory = process.env.CREDENTIALS_DIRECTORY, signals = process,
 } = {}) {
@@ -15,10 +15,17 @@ export async function runSubmitterCli(args, { modulePath = fileURLToPath(import.
   const stop = () => controller.abort();
   try {
     const [action, destination, manifestPath] = args;
-    if (args.length !== 3 || !["check", "start"].includes(action) || !["xitcoin", "cronos"].includes(destination)) {
+    if (args.length !== 3 || !["check", "start", "collect-fees"].includes(action) || !["xitcoin", "cronos"].includes(destination)
+        || (action === "collect-fees" && destination !== "xitcoin")) {
       throw new Error("invalid arguments");
     }
     const options = { destination, manifestPath, modulePath };
+    if (action === "collect-fees") {
+      // One payout of the matured outbound commissions, then exit (systemd timer).
+      runtime = await buildCollector({ ...options, credentialsDirectory });
+      stdout.write(`${JSON.stringify(await runtime.runOnce())}\n`);
+      return 0;
+    }
     if (action === "check") {
       stdout.write(`${JSON.stringify(await inspect(options))}\n`);
       return 0;

@@ -13,6 +13,9 @@ directory for the broadcast ledger, loopback-only RPC egress and no restart.
 `xitcoin-bridge-submitter-xitcoin-testnet.service` documents the Xitcoin
 testnet submitter the same way, under its own identity, credential and state
 directory.
+`xitcoin-bridge-collect-fees-xitcoin-testnet.service` and its daily timer pay
+the matured outbound commissions from the same account, around a stopped
+Xitcoin submitter ([payout](../../docs/SUBMITTERS.md#payout-of-the-outbound-commissions)).
 See [submitter requirements](../../docs/SUBMITTERS.md).
 Never add keys, mnemonics, tokens or private production endpoints to templates
 or manifests.

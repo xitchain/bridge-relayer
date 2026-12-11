@@ -1,0 +1,51 @@
+# Review-only template, installed with its timer next to the Xitcoin testnet
+# submitter (same identity, credential and broadcast ledger).
+# Pays the matured outbound commissions held by x/bridge (pos-chain #130,
+# xitcoin-bridge-hardening-v3) with one MsgCollectOutboundFees from the
+# submitter account. The submitter holds the ledger's lease while it runs, so
+# it is stopped for the payout and started again afterwards, only if it was
+# running and no payout is left unsettled (see docs/SUBMITTERS.md).
+[Unit]
+Description=Xitcoin bridge: payout of matured outbound commissions
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=xitcoin-bridge-submitter-xitcoin
+Group=xitcoin-bridge-submitter-xitcoin
+UMask=0077
+LimitCORE=0
+WorkingDirectory=/opt/xitcoin-bridge-relayer/current
+ExecStartPre=+/bin/sh -c 'rm -f /run/xitcoin-bridge-collect-fees.restart; if systemctl is-active --quiet xitcoin-bridge-submitter-xitcoin-testnet.service; then touch /run/xitcoin-bridge-collect-fees.restart; systemctl stop xitcoin-bridge-submitter-xitcoin-testnet.service; fi'
+ExecStart=/opt/xitcoin-bridge-node/24.19.0/bin/node --jitless /opt/xitcoin-bridge-relayer/current/src/submitter-cli.js collect-fees xitcoin /etc/xitcoin-bridge/submitter-xitcoin.json
+ExecStopPost=+/bin/sh -c 'if [ -e /run/xitcoin-bridge-collect-fees.restart ]; then rm -f /run/xitcoin-bridge-collect-fees.restart; if [ ! -e /var/lib/xitcoin-bridge/submitter-xitcoin/collect-outbound-fees.json ]; then systemctl start --no-block xitcoin-bridge-submitter-xitcoin-testnet.service; fi; fi'
+TimeoutStartSec=15min
+LoadCredentialEncrypted=keystore-password:/etc/credstore.encrypted/xitcoin-bridge-submitter-xitcoin-keystore-password
+StateDirectory=xitcoin-bridge/submitter-xitcoin
+StateDirectoryMode=0700
+IPAddressDeny=any
+IPAddressAllow=localhost
+NoNewPrivileges=true
+PrivateDevices=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectClock=true
+ProtectHostname=true
+ProtectKernelLogs=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+ProtectProc=invisible
+ProcSubset=pid
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallArchitectures=native
+ReadWritePaths=/var/lib/xitcoin-bridge/submitter-xitcoin

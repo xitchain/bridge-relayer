@@ -9,6 +9,7 @@ const units = [
   "xitcoin-bridge-submitter-cronos-testnet.service",
   "xitcoin-bridge-submitter-xitcoin-testnet.service",
   "xitcoin-bridge-reconciler.service",
+  "xitcoin-bridge-collect-fees-xitcoin-testnet.service",
 ];
 
 test("runs every Node runtime without JIT under executable-memory denial", async () => {
@@ -80,4 +81,25 @@ test("the reconciler's relay group can read the coordinator's store, never write
     'chgrp xitcoin-bridge-relay "$$f"', 'chmod 0640 "$$f"']) assert.ok(heal.includes(part), part);
   const reconciler = await readFile(new URL("../ops/systemd/xitcoin-bridge-reconciler.service", import.meta.url), "utf8");
   assert.match(reconciler, /^SupplementaryGroups=xitcoin-bridge-relay$/m);
+});
+
+test("the commission payout runs as the Xitcoin submitter, around a stopped submitter, once a day", async () => {
+  const body = await readFile(new URL("../ops/systemd/xitcoin-bridge-collect-fees-xitcoin-testnet.service", import.meta.url), "utf8");
+  assert.match(body, /^ExecStart=\S+ --jitless \/opt\/xitcoin-bridge-relayer\/current\/src\/submitter-cli\.js collect-fees xitcoin \/etc\/xitcoin-bridge\/submitter-xitcoin\.json$/m);
+  for (const line of ["Type=oneshot", "User=xitcoin-bridge-submitter-xitcoin", "StateDirectory=xitcoin-bridge/submitter-xitcoin",
+    "LoadCredentialEncrypted=keystore-password:/etc/credstore.encrypted/xitcoin-bridge-submitter-xitcoin-keystore-password",
+    "ReadWritePaths=/var/lib/xitcoin-bridge/submitter-xitcoin", "LimitCORE=0", "UMask=0077", "NoNewPrivileges=true", "ProtectSystem=strict",
+    "CapabilityBoundingSet="]) {
+    assert.match(body, new RegExp(`^${line}$`, "m"), line);
+  }
+  // Only the stop and the restart of the submitter run as root, and the restart
+  // never follows a payout left unsettled.
+  const privileged = body.match(/^Exec\w+=\+.*$/gm);
+  assert.equal(privileged.length, 2);
+  assert.match(privileged[0], /^ExecStartPre=\+.*systemctl stop xitcoin-bridge-submitter-xitcoin-testnet\.service/);
+  assert.match(privileged[1], /^ExecStopPost=\+.*collect-outbound-fees\.json.*systemctl start --no-block xitcoin-bridge-submitter-xitcoin-testnet\.service/);
+  assert.doesNotMatch(body, /^Environment|PRIVATE_KEY|MNEMONIC|--password|coordinator/m);
+  const timer = await readFile(new URL("../ops/systemd/xitcoin-bridge-collect-fees-xitcoin-testnet.timer", import.meta.url), "utf8");
+  assert.match(timer, /^OnCalendar=\*-\*-\* \d{2}:\d{2}:00 UTC$/m);
+  assert.match(timer, /^Persistent=true$/m);
 });
