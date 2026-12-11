@@ -7,11 +7,13 @@ import { nodeFetch } from "./node-fetch.js";
 // before retention and before JSON parsing; redirects are forbidden; errors are
 // sanitized to stable codes and never contain URLs, bodies or upstream text.
 export class TransportError extends Error {
-  constructor(code, rpcCode, httpStatus) {
+  constructor(code, rpcCode, httpStatus, rpcData) {
     super("bounded transport unavailable");
     this.code = code;
     if (Number.isSafeInteger(rpcCode)) this.rpcCode = rpcCode;
     if (Number.isSafeInteger(httpStatus)) this.httpStatus = httpStatus;
+    // Revert data of an execution error (a custom error), bounded hex only.
+    if (typeof rpcData === "string" && /^0x(?:[0-9a-fA-F]{2}){0,1024}$/.test(rpcData)) this.rpcData = rpcData.toLowerCase();
   }
 }
 
@@ -150,7 +152,8 @@ export class BoundedJsonRpcClient {
     if (keys.length !== 1 || !["result", "error"].includes(keys[0])) throw new TransportError("invalid_response");
     if (keys[0] === "error") {
       const rpcCode = plainObject(response.error) ? response.error.code : undefined;
-      throw new TransportError("rpc_error", Number.isSafeInteger(rpcCode) ? rpcCode : undefined);
+      const rpcData = plainObject(response.error) ? response.error.data : undefined;
+      throw new TransportError("rpc_error", Number.isSafeInteger(rpcCode) ? rpcCode : undefined, undefined, rpcData);
     }
     return response.result;
   }

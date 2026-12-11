@@ -27,7 +27,7 @@ import { RelayStore } from "../src/store.js";
 import { validateCronosTestnetManifest } from "../src/submitter-manifest.js";
 import { journalOptions } from "./journal-fixture.js";
 import { keys, sign, signers } from "./fixtures/destination.js";
-import { blockHash, compile, controlSignatures, deployBridge, evmAvailability, gitBlob, localAddress, localKeys,
+import { MAIN_GOVERNANCE, blockHash, compile, controlSignatures, deployBridge, evmAvailability, gitBlob, localAddress, localKeys,
   rewriteResult, rpcCall, signedCall, startAnvil, startCometBft, startProxy, xitcoinBurn } from "./evm/harness.js";
 import provenance from "./evm/provenance.json" with { type: "json" };
 import { XITCOIN_TESTNET_ROUTE_ID } from "../src/protocol.js";
@@ -36,6 +36,7 @@ const evm = evmAvailability();
 const options = { skip: evm.skip, timeout: 240_000 };
 const VAULT = new Interface(["function processedBurns(bytes32) view returns (bool)", "function pause()", "function paused() view returns (bool)",
   "function resume(uint256 nonce,uint256 deadline,bytes[] signatures)", "function balanceOf(address) view returns (uint256)",
+  "function executeResume(uint256 queuedNonce)", "function refundBurnId(bytes32 depositId) view returns (bytes32)",
   "function updateLimits(uint256 newMaxReleaseAmount,uint256 newDailyReleaseLimit,uint256 nonce,uint256 deadline,bytes[] signatures)"]);
 const TOKEN = new Interface(["function configure(uint8 mode,address target,bytes data)"]);
 const RELEASE = new Interface(["function release(bytes32,address,uint256,uint64,uint256,bytes[])"]);
@@ -1210,3 +1211,41 @@ test("a release with other fields than the approval halts even when an origin no
   } finally { ledger.close(); }
   assert.equal(facts.relay(burns[0]).state, "submitted");
 }));
+
+// Contracts main: a quorum resume is queued (ResumeQueued) and lifts the pause
+// only through executeResume after the delay; paused() stays the source of
+// truth, so nothing is sent before.
+test("main vault: a queued quorum resume releases nothing until executeResume, then the transfer completes once", options, () => scenario(async ({ chain, bridge, runtime, facts, burns }) => {
+  await included(chain, await signedCall(chain, localKeys.guardian, { to: bridge.vault, data: VAULT.encodeFunctionData("pause") }));
+  const rt = await runtime();
+  assert.deepEqual((await rt.runOnce()).waiting, ["route_paused"]);
+  await resumeVault(chain, bridge, Math.floor(Date.now() / 1000) + 600);
+  assert.equal(BigInt(await chain.rpc("eth_call", [{ to: bridge.vault, data: VAULT.encodeFunctionData("paused") }, "latest"])), 1n);
+  assert.deepEqual((await rt.runOnce()).waiting, ["route_paused"]);
+  assert.equal(await facts.nonce(), 0);
+  await warp(chain, MAIN_GOVERNANCE.limitIncreaseDelay + 1);
+  await included(chain, await signedCall(chain, localKeys.deployer, { to: bridge.vault, data: VAULT.encodeFunctionData("executeResume", [0]) }));
+  await completes(rt, facts, burns[0]);
+  await assertSingleRelease(facts, burns[0]);
+}, { version: "main", deadlineOffset: 7_200 }));
+
+test("main vault: the canonical asset as recipient is rejected for that transfer only; the next one completes", options, () => scenario(async ({ runtime, facts, burns, bridge }) => {
+  const rt = await runtime();
+  await completes(rt, facts, burns[1]);
+  await rt.runOnce();
+  const ledger = facts.ledger();
+  try {
+    const row = ledger.inspect(burns[0].requestId);
+    assert.equal(row.state, "rejected"); assert.equal(row.reasonCode, "invalid_recipient");
+    assert.equal(ledger.blocking().length, 0);
+  } finally { ledger.close(); }
+  assert.equal(burns[0].recipient.toLowerCase(), bridge.token.toLowerCase());
+  assert.equal((await rt.runOnce()).action, "idle");
+}, { version: "main", burns: 2, approvals: "direct", recipientFor: (index, bridge) => (index === 1 ? bridge.token : recipient) }));
+
+test("main vault: the relayer's refund burn id is the vault's refundBurnId", options, () => scenario(async ({ chain, bridge }) => {
+  const { refundBurnId } = await import("../src/refund-verifier.js");
+  const depositId = `0x${"5a".repeat(32)}`;
+  const onChain = await chain.rpc("eth_call", [{ to: bridge.vault, data: VAULT.encodeFunctionData("refundBurnId", [depositId]) }, "latest"]);
+  assert.equal(onChain, refundBurnId(depositId));
+}, { version: "main", burns: 1, approved: 0 }));
