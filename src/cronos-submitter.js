@@ -17,6 +17,7 @@ import { createEncryptedKeystoreDigestSigner } from "./secure-keystore.js";
 import { createOutboundSourceVerifier } from "./source-verification.js";
 import { RelayStore, isRelayStoreBusy } from "./store.js";
 import { validateCronosTestnetManifest } from "./submitter-manifest.js";
+import { releaseRevertOutcome } from "./vault-abi.js";
 import { XitcoinFinalizedWatcher } from "./watchers.js";
 import { nodeFetch } from "./node-fetch.js";
 
@@ -33,6 +34,7 @@ const VAULT = new Interface([
   "event Unpaused(address account)",
   "function paused() view returns (bool)",
   "function routeId() view returns (bytes32)",
+  "function asset() view returns (address)",
   "function signerSetVersion() view returns (uint64)",
   "function signers() view returns (address[3])",
   "function processedBurns(bytes32) view returns (bool)",
@@ -52,6 +54,17 @@ const halt = (code) => ({ action: "halt", code });
 const wait = (code) => ({ action: "wait", code });
 const defer = (code) => ({ action: "wait", code, defer: true });
 const hex = (number) => `0x${number.toString(16)}`;
+// A simulated release that reverted with the same known custom error on every
+// origin gets that error's outcome (vault-abi.js); otherwise `fallback`.
+function revertDecision(errors, fallback) {
+  const outcome = releaseRevertOutcome(errors);
+  if (!outcome) return fallback;
+  if (outcome.kind === "unavailable") throw unavailable(outcome.code);
+  if (outcome.kind === "reject") return { action: "reject", code: outcome.code };
+  if (outcome.kind === "halt") return halt(outcome.code);
+  if (outcome.kind === "wait") return wait(outcome.code);
+  return defer(outcome.code);
+}
 const unavailable = (code) => new SubmissionUnavailable(code);
 
 function words(value, count) {
@@ -115,14 +128,14 @@ export function createCronosAdapter({ manifest, rpc, signer, verifySource }) {
   async function identityAt(height) {
     const block = await rpc.block(height);
     if (keccak256(await rpc.code(vault, height)) !== cronos.vaultCodeHash) throw unavailable("vault_code_mismatch");
-    const [route, version, signerList, maxRelease] = await Promise.all([
+    const [route, version, signerList, maxRelease, asset] = await Promise.all([
       rpc.call(view("routeId"), height), rpc.call(view("signerSetVersion"), height),
-      rpc.call(view("signers"), height), rpc.call(view("maxReleaseAmount"), height)]);
+      rpc.call(view("signers"), height), rpc.call(view("maxReleaseAmount"), height), rpc.call(view("asset"), height)]);
     if (bytes32(route) !== cronos.cronosRouteId) throw unavailable("vault_route_mismatch");
     const chainVersion = uint(version);
     if (chainVersion >= 1n << 64n || chainVersion.toString() !== cronos.signerSetVersion) throw unavailable("signer_set_version_mismatch");
     if (!isDeepStrictEqual(sorted(addresses(signerList)), sorted(cronos.authorizedSigners))) throw unavailable("signer_set_mismatch");
-    return { blockHash: block.hash, maxReleaseAmount: uint(maxRelease) };
+    return { blockHash: block.hash, maxReleaseAmount: uint(maxRelease), asset: `0x${words(asset, 1)[0].slice(24)}` };
   }
 
   async function viewEach(name, args, parse) {
@@ -294,10 +307,11 @@ export function createCronosAdapter({ manifest, rpc, signer, verifySource }) {
     return causes.find(([, holds]) => holds(previous) && holds(end))?.[0] ?? null;
   }
 
-  // False only when every origin reports an execution revert.
+  // True, or the verdict (with each origin's revert data) when every origin
+  // reports an execution revert.
   async function simulate(request) {
     const result = await rpc.callVerdict(request, "latest");
-    if (result.reverted) return false;
+    if (result.reverted) return result;
     if (result.values.some((value) => value !== "0x")) throw unavailable("simulation_invalid");
     return true;
   }
@@ -373,6 +387,8 @@ export function createCronosAdapter({ manifest, rpc, signer, verifySource }) {
         const quorum = verifiedDestinationQuorum(request, approvals, cronos.authorizedSigners, nowUnix);
         if (quorum.some(({ signature }) => ![27, 28].includes(Number.parseInt(signature.slice(130, 132), 16)))) throw new Error();
       } catch { return halt("stored_quorum_invalid"); }
+      // Contracts main also refuses the canonical asset as a recipient.
+      if (recipient === identity.asset) return { action: "reject", code: "invalid_recipient" };
       const amount = BigInt(request.payload.amount);
       if (amount > BigInt(cronos.maxAmount) || amount > identity.maxReleaseAmount) return defer("amount_above_release_limit");
       const state = await live(transferId);
@@ -386,9 +402,10 @@ export function createCronosAdapter({ manifest, rpc, signer, verifySource }) {
       const gasPrice = max(await rpc.gasPrices());
       if (gasPrice < 1n || gasPrice > maxGasPrice) return wait("gas_price_above_cap");
       const estimate = await rpc.estimateVerdict({ from: submitter, to: vault, data });
-      if (estimate.reverted) return defer("release_simulation_reverted");
+      if (estimate.reverted) return revertDecision(estimate.errors, defer("release_simulation_reverted"));
       if (estimate.values.some((value) => value > gasLimit)) return defer("gas_estimate_above_limit");
-      if (!await simulate({ from: submitter, to: vault, data })) return defer("release_simulation_reverted");
+      const simulated = await simulate({ from: submitter, to: vault, data });
+      if (simulated !== true) return revertDecision(simulated.errors, defer("release_simulation_reverted"));
       if (min(await rpc.balances(submitter)) < gasLimit * gasPrice) return wait("submitter_balance_insufficient");
       return { action: "sign", context: Object.freeze({ gasPrice: gasPrice.toString(), blockHash: identity.blockHash }) };
     },
@@ -472,7 +489,12 @@ export function createCronosAdapter({ manifest, rpc, signer, verifySource }) {
       if (request.deadlineUnix < Math.max(nowUnix, ...times) + margin) return { action: "send" };
       const exact = { from: submitter, to: vault, data: tx.data, gas: `0x${tx.gasLimit.toString(16)}`, gasPrice: `0x${tx.gasPrice.toString(16)}` };
       const verdict = await rpc.callMajorityVerdict(exact, "latest");
-      if (verdict.reverted) return wait("release_simulation_reverted");
+      if (verdict.reverted) {
+        // Signed bytes hold a reserved nonce: only wait or halt here (the
+        // deadline bounds the wait, then the bytes are sent and end expired).
+        const decided = revertDecision(verdict.errors, wait("release_simulation_reverted"));
+        return decided.action === "halt" ? decided : wait(decided.code);
+      }
       if (verdict.values.some((value) => value !== "0x")) throw unavailable("simulation_invalid");
       return { action: "send" };
     },

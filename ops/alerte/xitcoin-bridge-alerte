@@ -1,0 +1,54 @@
+#!/bin/sh
+# Prévient le salon privé des admins quand le contrôle du coffre change d'état,
+# et pour chaque nouvel événement du coffre Cronos (tableau Runbook de
+# BRIDGE_VAULT.md), une seule fois par événement.
+set -eu
+STATUS=${XITCOIN_ALERTE_STATUS:-/var/lib/xitcoin-bridge/reconciler/status.json}
+ETAT=${XITCOIN_ALERTE_ETAT:-/var/lib/xitcoin-bridge/alerte/etat}
+VUS=${XITCOIN_ALERTE_VUS:-/var/lib/xitcoin-bridge/alerte/evenements-vus}
+URL=$(cat "${XITCOIN_ALERTE_URL_FILE:-/etc/xitcoin-bridge/alerte-discord.url}")
+EXPLORATEUR=${XITCOIN_ALERTE_EXPLORATEUR:-https://explorer.cronos.org/testnet/tx/}
+maintenant=$(date +%s)
+
+envoyer() {
+  corps=$(jq -nc --arg c "$1" '{content:$c, allowed_mentions:{parse:[]}}')
+  curl -fsS --max-time 20 -H 'Content-Type: application/json' -d "$corps" "$URL" >/dev/null
+}
+
+# Événements du coffre : chacun est envoyé une fois (identifiant
+# transaction:position), dans l'ordre de la chaîne.
+if [ -r "$STATUS" ]; then
+  touch "$VUS"
+  jq -r '(.vaultEvents // [])[] | [.id, .severity, .event, (.blockNumber|tostring), .transactionHash, (.args|to_entries|map("\(.key)=\(.value)")|join(" "))] | @tsv' "$STATUS" \
+  | while IFS="$(printf '\t')" read -r id gravite nom bloc tx details; do
+      grep -qxF "$id" "$VUS" && continue
+      case "$gravite" in critical) icone="🚨";; *) icone="ℹ️";; esac
+      envoyer "$icone Coffre Cronos testnet : $nom au bloc $bloc. $details ${EXPLORATEUR}$tx"
+      echo "$id" >> "$VUS"
+    done
+  # Garder les 500 derniers identifiants.
+  tail -n 500 "$VUS" > "$VUS.tmp" && mv "$VUS.tmp" "$VUS"
+fi
+
+if [ -r "$STATUS" ]; then
+  verifie=$(jq -r '.checkedAt // 0' "$STATUS")
+  statut=$(jq -r '.status // "inconnu"' "$STATUS")
+  coffre=$(jq -r '.report.vaultLocked // "?"' "$STATUS")
+  chaine=$(jq -r '.report.chainOutstanding // "?"' "$STATUS")
+  ecart=$(jq -r '.report.difference // "?"' "$STATUS")
+else
+  verifie=0; statut=inconnu; coffre="?"; chaine="?"; ecart="?"
+fi
+[ $((maintenant - verifie)) -gt 300 ] && statut=arrete
+
+avant=$(cat "$ETAT" 2>/dev/null || echo ok)
+[ "$statut" = "$avant" ] && exit 0
+
+xtc() { case "$1" in ''|*[!0-9]*) echo "$1";; *) awk -v v="$1" 'BEGIN{printf "%.4f", v/1e18}';; esac; }
+case "$statut" in
+  ok) texte="✅ Pont testnet : tout est revenu en ordre. Coffre Cronos $(xtc "$coffre") XTC = Xitchain $(xtc "$chaine") XTC.";;
+  arrete) texte="⚠️ Pont testnet : le contrôle du coffre ne répond plus depuis plus de 5 minutes.";;
+  *) texte="🚨 Pont testnet : écart détecté ($statut). Coffre Cronos $(xtc "$coffre") XTC, Xitchain $(xtc "$chaine") XTC, écart $(xtc "$ecart") XTC.";;
+esac
+envoyer "$texte"
+echo "$statut" > "$ETAT"

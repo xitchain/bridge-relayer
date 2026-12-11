@@ -128,11 +128,12 @@ export class CronosRpcQuorum {
     const results = settled.map((result) => {
       if (result.status === "fulfilled") return { ok: true, value: normalize(result.value) };
       if (result.reason instanceof TransportError && result.reason.code === "rpc_error"
-          && EXECUTION_ERRORS.has(result.reason.rpcCode)) return { ok: false };
+          && EXECUTION_ERRORS.has(result.reason.rpcCode)) return { ok: false, data: result.reason.rpcData ?? null };
       throw result.reason instanceof TransportError ? result.reason : new TransportError("unavailable");
     });
     if (results.every((result) => result.ok)) return Object.freeze({ reverted: false, values: results.map((result) => result.value) });
-    if (results.every((result) => !result.ok)) return Object.freeze({ reverted: true, values: [] });
+    // `errors`: each origin's revert data (null when it sent none).
+    if (results.every((result) => !result.ok)) return Object.freeze({ reverted: true, values: [], errors: Object.freeze(results.map((result) => result.data)) });
     throw new RpcDisagreement();
   }
 
@@ -147,7 +148,7 @@ export class CronosRpcQuorum {
       if (result.status !== "fulfilled") {
         const execution = result.reason instanceof TransportError && result.reason.code === "rpc_error"
           && EXECUTION_ERRORS.has(result.reason.rpcCode);
-        return { ok: false, execution };
+        return { ok: false, execution, data: execution ? result.reason.rpcData ?? null : null };
       }
       try { return { ok: true, value: normalize(result.value) }; } catch { return { ok: false, execution: false }; }
     });
@@ -198,7 +199,7 @@ export class CronosRpcQuorum {
     const answers = await this.#answers(method, params, normalize);
     const succeeded = answers.filter((answer) => answer.ok), reverted = answers.filter((answer) => !answer.ok && answer.execution);
     if (succeeded.length >= this.majoritySize) return Object.freeze({ reverted: false, values: succeeded.map((answer) => answer.value) });
-    if (reverted.length >= this.majoritySize) return Object.freeze({ reverted: true, values: [] });
+    if (reverted.length >= this.majoritySize) return Object.freeze({ reverted: true, values: [], errors: Object.freeze(reverted.map((answer) => answer.data)) });
     throw new RpcDisagreement();
   }
 
