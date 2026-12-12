@@ -46,7 +46,7 @@ test("independently verifies an exact finalized Cronos deposit before signing", 
   const cronosWatcher = watcher(record);
   const verify = createCanonicalSourceVerifier({ cronosWatcher, xitcoinWatcher: watcher({}), cronosRouteId: expectedCronosRouteId });
   const request = buildApprovalRequest({ direction: DIRECTION_INBOUND, payload: {
-    destinationChainId: "xitcoin-testnet-v2-1", routeId, sourceChainId: "338", sourceRef, nonce: "7", destination, amount: "500",
+    destinationChainId: "xitcoin-testnet-pq-1", routeId, sourceChainId: "338", sourceRef, nonce: "7", destination, amount: "500",
     deadlineUnix: 1_900_000_300, sourceEvidence: sourceEvidence(),
   } });
   const result = await verify(request);
@@ -62,7 +62,7 @@ test("rejects substituted Cronos evidence before invoking canonical verification
   const cronosWatcher = watcher(record);
   const verify = createCanonicalSourceVerifier({ cronosWatcher, xitcoinWatcher: watcher({}), cronosRouteId: expectedCronosRouteId });
   const request = buildApprovalRequest({ direction: DIRECTION_INBOUND, payload: {
-    destinationChainId: "xitcoin-testnet-v2-1", routeId, sourceChainId: "338", sourceRef, nonce: "7", destination, amount: "501",
+    destinationChainId: "xitcoin-testnet-pq-1", routeId, sourceChainId: "338", sourceRef, nonce: "7", destination, amount: "501",
     deadlineUnix: 1_900_000_300, sourceEvidence: sourceEvidence(),
   } });
   await assert.rejects(() => verify(request), /does not match/);
@@ -109,7 +109,7 @@ test("a plain XTC bank send to the dead or zero address is never accepted as bur
   const sender = "xtc1yg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3z97g2qj";
   const deadAddresses = ["xtc1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqnrql8a", "0x000000000000000000000000000000000000dEaD",
     "0x0000000000000000000000000000000000000000"];
-  const chainId = "xitcoin-testnet-v2-1";
+  const chainId = "xitcoin-testnet-pq-1";
   const encoded = Buffer.from("bank send to dead address").toString("base64");
   const bankTxHash = `0x${createHash("sha256").update(Buffer.from(encoded, "base64")).digest("hex")}`;
   const attrs = (entries) => Object.entries(entries).map(([key, value]) => ({ key, value }));

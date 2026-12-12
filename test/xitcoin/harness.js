@@ -13,7 +13,7 @@ import { SigningKey, computeAddress, concat, getBytes, keccak256, toUtf8Bytes } 
 import { evmAddressToBech32 } from "../../src/address.js";
 import { XITCOIN_TESTNET_ROUTE_ID } from "../../src/protocol.js";
 
-export const CHAIN_ID = "xitcoin-testnet-v2-1";
+export const CHAIN_ID = "xitcoin-testnet-pq-1";
 export const ROUTE_ID = XITCOIN_TESTNET_ROUTE_ID;
 export const DENOM = "axtc";
 

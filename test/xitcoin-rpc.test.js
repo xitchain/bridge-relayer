@@ -9,11 +9,11 @@ import { signers } from "./fixtures/destination.js";
 import { SUBMITTER, xitcoinModel } from "./fixtures/xitcoin-model.js";
 
 const invalid = { code: "rpc_invalid_response" };
-const status = (sync = {}) => ({ node_info: { network: "xitcoin-testnet-v2-1" }, sync_info: { latest_block_height: "12",
+const status = (sync = {}) => ({ node_info: { network: "xitcoin-testnet-pq-1" }, sync_info: { latest_block_height: "12",
   latest_block_hash: "AB".repeat(32), latest_block_time: "2026-11-28T09:28:41.022249Z", catching_up: false, ...sync } });
 
 test("CometBFT status, block time and blocks are read only in their canonical form", () => {
-  assert.deepEqual(normalizeStatus(status()), { chainId: "xitcoin-testnet-v2-1", height: 12, blockHash: `0x${"ab".repeat(32)}`,
+  assert.deepEqual(normalizeStatus(status()), { chainId: "xitcoin-testnet-pq-1", height: 12, blockHash: `0x${"ab".repeat(32)}`,
     time: 1795858121, catchingUp: false });
   assert.equal(cometTime("2026-11-28T09:28:41Z"), 1795858121);
   assert.equal(cometTime("2026-11-28T09:28:41.999999999Z"), 1795858121); // floor, as ctx.BlockTime().Unix()
@@ -23,7 +23,7 @@ test("CometBFT status, block time and blocks are read only in their canonical fo
   for (const sync of [{ latest_block_height: 12 }, { latest_block_height: "012" }, { latest_block_hash: "ab".repeat(32) },
     { catching_up: "false" }, { latest_block_height: "9007199254740993" }]) assert.throws(() => normalizeStatus(status(sync)), invalid);
   const tx = Buffer.from("payload");
-  const block = { block_id: { hash: "CD".repeat(32) }, block: { header: { chain_id: "xitcoin-testnet-v2-1", height: "7",
+  const block = { block_id: { hash: "CD".repeat(32) }, block: { header: { chain_id: "xitcoin-testnet-pq-1", height: "7",
     time: "2026-11-28T09:28:41Z" }, data: { txs: [tx.toString("base64")] } } };
   assert.deepEqual(normalizeBlock(block, 7).txHashes, [`0x${createHash("sha256").update(tx).digest("hex")}`]);
   assert.deepEqual(normalizeBlock(block, 7).txs, [`0x${tx.toString("hex")}`]);

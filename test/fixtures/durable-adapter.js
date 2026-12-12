@@ -168,7 +168,7 @@ export function approvedTransfer(store, destination, index = 1, { deadlineUnix =
   const transfer = store.transition(sourceChain, sourceRef, "finalized");
   const request = buildTransferApprovalRequest({ transfer, routeId: XITCOIN_TESTNET_ROUTE_ID,
     cronosRouteId: TESTNET_ROUTE_ID, cronosChainId: 338, cronosVault: vault,
-    xitcoinChainId: "xitcoin-testnet-v2-1", signerSetVersion: 1, deadlineUnix });
+    xitcoinChainId: "xitcoin-testnet-pq-1", signerSetVersion: 1, deadlineUnix });
   store.persistApprovalRequest(sourceChain, sourceRef, request);
   for (const approval of sign(request)) store.recordApproval(sourceChain, sourceRef, approval);
   store.transition(sourceChain, sourceRef, "approved");
@@ -183,7 +183,7 @@ export function reapproveTransfer(store, sourceChain, sourceRef, { deadlineUnix,
   const transfer = store.get(sourceChain, sourceRef);
   const next = buildTransferApprovalRequest({ transfer: { ...transfer, state: "finalized" }, routeId: XITCOIN_TESTNET_ROUTE_ID,
     cronosRouteId: TESTNET_ROUTE_ID, cronosChainId: 338, cronosVault: "0x1c94273C0b199b139D82da3786C9eCbE189D5919",
-    xitcoinChainId: "xitcoin-testnet-v2-1", signerSetVersion: 1, deadlineUnix });
+    xitcoinChainId: "xitcoin-testnet-pq-1", signerSetVersion: 1, deadlineUnix });
   store.returnForReissue(sourceChain, sourceRef, previous, next, { nowUnix });
   for (const approval of sign(next)) store.recordApproval(sourceChain, sourceRef, approval);
   store.transition(sourceChain, sourceRef, "approved");

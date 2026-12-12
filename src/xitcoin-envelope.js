@@ -34,7 +34,7 @@ export function prepareXitcoinEnvelope(input) {
     exactFields(account, ["chainId", "address", "publicKeyHex", "accountNumber", "sequence", "blockHash"]);
     exactFields(fee, ["denom", "amount", "gasLimit"]);
     exactFields(limits, ["maxFee", "maxGas"]);
-    if (value.signMode !== "SIGN_MODE_DIRECT" || account.chainId !== "xitcoin-testnet-v2-1"
+    if (value.signMode !== "SIGN_MODE_DIRECT" || account.chainId !== "xitcoin-testnet-pq-1"
         || value.attestation.chainId !== account.chainId || account.address !== value.attestation.submitter
         || typeof account.publicKeyHex !== "string" || !/^0x0[23][0-9a-f]{64}$/.test(account.publicKeyHex)
         || !/^0x[0-9a-f]{64}$/.test(account.blockHash) || /^0x0{64}$/.test(account.blockHash)

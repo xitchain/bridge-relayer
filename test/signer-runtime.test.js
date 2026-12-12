@@ -16,7 +16,7 @@ function policy() {
   return createSignerPolicy({
     routeIds: ["cronos-xitcoin-xtc-v1"],
     cronosChainIds: [338],
-    xitcoinChainIds: ["xitcoin-testnet-v2-1"],
+    xitcoinChainIds: ["xitcoin-testnet-pq-1"],
     cronosVaults: [VAULT],
     maximumAmount: "1000",
   });

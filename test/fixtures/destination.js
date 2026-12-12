@@ -11,12 +11,12 @@ export function sign(request, indexes = [1, 0]) {
 }
 export function inbound(overrides = {}) {
   const request = buildApprovalRequest({ direction: DIRECTION_INBOUND, payload: {
-    destinationChainId: "xitcoin-testnet-v2-1", routeId: XITCOIN_TESTNET_ROUTE_ID, sourceChainId: "338", sourceRef: `0x${"aa".repeat(32)}`,
+    destinationChainId: "xitcoin-testnet-pq-1", routeId: XITCOIN_TESTNET_ROUTE_ID, sourceChainId: "338", sourceRef: `0x${"aa".repeat(32)}`,
     nonce: "18446744073709551615", destination: evmAddressToBech32(signers[0]), amount: "10",
     // 1999999997 gives the two fixture approvals different recovery bytes
     // (0x1b and 0x1c) under the v2 digest of the stored testnet route ID.
     deadlineUnix: "1999999997", ...overrides,
   } });
-  return { chainId: "xitcoin-testnet-v2-1", request, approvals: sign(request), authorizedSigners: signers,
+  return { chainId: "xitcoin-testnet-pq-1", request, approvals: sign(request), authorizedSigners: signers,
     submitter: evmAddressToBech32(signers[2]), nowUnix: 1_900_000_000 };
 }

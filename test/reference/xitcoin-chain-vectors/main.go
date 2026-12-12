@@ -36,9 +36,9 @@ import (
 )
 
 const (
-	chainID = "xitcoin-testnet-v2-1"
-	// The route ID stored by the bridge module on xitcoin-testnet-v2-1.
-	routeID = "0x21121c16b53a726056a6683f00c7eb4da5501ce8a2abc8a4677e06f1e94b5cd9"
+	chainID = "xitcoin-testnet-pq-1"
+	// The route ID stored by the bridge module on xitcoin-testnet-pq-1.
+	routeID = "0x1e886fc052308af260c6060c2064362760ece341f8ee0ca1f77d1b7f20dbc0e7"
 )
 
 func key(n int64) *ecdsa.PrivateKey {

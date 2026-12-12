@@ -23,6 +23,19 @@ service Query {
     option (google.api.http).get = "/xitcoin/bridge/v1/params";
   }
 
+  // FeeParams returns the bridge commission parameters.
+  rpc FeeParams(QueryFeeParamsRequest) returns (QueryFeeParamsResponse) {
+    option (google.api.http).get = "/xitcoin/bridge/v1/fee_params";
+  }
+
+  // Quote returns the commission, the net amount and the minimum amount of a
+  // transfer of amount in a direction ("cronos_to_xitcoin" or
+  // "xitcoin_to_cronos") under the current parameters, so a client can show
+  // what is received before signing.
+  rpc Quote(QueryQuoteRequest) returns (QueryQuoteResponse) {
+    option (google.api.http).get = "/xitcoin/bridge/v1/quote/{direction}/{amount}";
+  }
+
   // Route returns the configuration and state of the route with this route
   // ID, exactly as stored.
   rpc Route(QueryRouteRequest) returns (QueryRouteResponse) {
@@ -34,10 +47,20 @@ service Query {
     option (google.api.http).get = "/xitcoin/bridge/v1/outstanding";
   }
 
-  // DailyUsage returns the route's usage of the daily limit for the UTC day
-  // of the queried block.
+  // DailyUsage returns the route's inbound (mint) usage of the daily limit
+  // for the UTC day of the queried block. Before the
+  // xitcoin-bridge-hardening-v3 upgrade it returned the usage shared by mints
+  // and burns; the response fields are unchanged.
   rpc DailyUsage(QueryDailyUsageRequest) returns (QueryDailyUsageResponse) {
     option (google.api.http).get = "/xitcoin/bridge/v1/daily_usage";
+  }
+
+  // OutboundDailyUsage returns the route's outbound (burn) usage of the daily
+  // limit for the UTC day of the queried block, in the DailyUsage response
+  // format.
+  rpc OutboundDailyUsage(QueryOutboundDailyUsageRequest)
+      returns (QueryDailyUsageResponse) {
+    option (google.api.http).get = "/xitcoin/bridge/v1/outbound_daily_usage";
   }
 
   // Attestation returns whether an attestation ID (source-deposit replay key)
@@ -102,6 +125,52 @@ message Params {
   string source_deposit_domain = 10;
 }
 
+message QueryFeeParamsRequest {}
+
+message QueryFeeParamsResponse {
+  FeeParams params = 1;
+  int64 height = 2;
+}
+
+message QueryQuoteRequest {
+  string direction = 1;
+  // amount is the gross amount in atomic units, canonical decimal: what the
+  // depositor locks on Cronos (inbound) or what the sender pays (outbound).
+  string amount = 2;
+}
+
+message QueryQuoteResponse {
+  string direction = 1;
+  string amount = 2;
+  // fee is the commission sent to the fee collector.
+  string fee = 3;
+  // net_amount is what the recipient receives: minted on Xitcoin (inbound)
+  // or released by the Cronos vault (outbound). "0" when the amount does
+  // not exceed the fee (the transfer would be refused).
+  string net_amount = 4;
+  // minimum_amount is the smallest amount accepted in this direction by the
+  // commission rule.
+  string minimum_amount = 5;
+  uint32 fee_bps = 6;
+  string min_outbound_fee = 7;
+  int64 height = 8;
+  // max_transfer_amount is the route's per-transfer limit. It applies to
+  // the attested amount inbound and to the net amount outbound.
+  string max_transfer_amount = 9;
+  // daily_remaining_amount is what is left today (UTC day of the queried
+  // block) of the route's daily limit in this direction, in the same terms.
+  string daily_remaining_amount = 10;
+  // max_amount_today is the largest amount, in the terms of the request
+  // (what is locked inbound, what is paid outbound), that the per-transfer,
+  // daily and outstanding limits accept now; "0" if none. Outbound, a
+  // larger burn is refused with nothing lost; inbound, the relayer waits
+  // with a larger deposit until it fits.
+  string max_amount_today = 11;
+  // fee_hold_seconds is how long an outbound commission is held before it
+  // is paid to the collector (0 inbound).
+  int64 fee_hold_seconds = 12;
+}
+
 message QueryRouteRequest {
   // route_id is the stored route ID, for example the Cronos bytes32 route
   // identifier in 0x-prefixed lowercase hex.
@@ -149,6 +218,8 @@ message QueryOutstandingResponse {
 
 message QueryDailyUsageRequest {}
 
+message QueryOutboundDailyUsageRequest {}
+
 message QueryDailyUsageResponse {
   string route_id = 1;
   // utc_day is the number of whole days between 1970-01-01T00:00:00Z and the
@@ -156,8 +227,11 @@ message QueryDailyUsageResponse {
   uint64 utc_day = 2;
   // utc_date is utc_day as YYYY-MM-DD.
   string utc_date = 3;
-  // used_amount is the sum of inbound mints and outbound burns of that UTC
-  // day, in atomic units.
+  // used_amount is the sum of the inbound mints (DailyUsage) or of the
+  // outbound burns (OutboundDailyUsage) of that UTC day, in atomic units.
+  // Each direction has its own bucket limited by daily_limit. Before the
+  // xitcoin-bridge-hardening-v3 upgrade DailyUsage returned the sum of both
+  // directions.
   string used_amount = 4;
   string daily_limit = 5;
   // remaining_amount is daily_limit - used_amount, or 0 when the limit was

@@ -46,7 +46,7 @@ test("source key and content hash ignore only the deadline (and release signer-s
   assert.equal(approvalSourceKey(inbound()), approvalSourceKey(inbound({ deadlineUnix: NOW + 900, destination: "xtc1other", amount: "5" })));
   assert.notEqual(approvalSourceKey(inbound()), approvalSourceKey(inbound({ sourceRef: `0x${"ab".repeat(32)}` })));
   assert.equal(approvalContentHash(inbound()), approvalContentHash(inbound({ deadlineUnix: NOW + 900 })));
-  for (const change of [{ destination: "xtc1other" }, { amount: "5" }, { nonce: "8" }, { destinationChainId: "xitcoin-testnet-v2-1" }]) {
+  for (const change of [{ destination: "xtc1other" }, { amount: "5" }, { nonce: "8" }, { destinationChainId: "xitcoin-testnet-pq-1" }]) {
     assert.notEqual(approvalContentHash(inbound()), approvalContentHash(inbound(change)));
   }
   assert.equal(approvalSourceKey(outbound()), approvalSourceKey(outbound({ recipient: "0x3333333333333333333333333333333333333333" })));

@@ -11,7 +11,7 @@ import { XITCOIN_TESTNET_ROUTE_ID } from "../src/protocol.js";
 
 const config = (destination = "xitcoin") => ({ version: 1, mode: "disabled", destination,
   releaseCommit: "a".repeat(40), routeId: XITCOIN_TESTNET_ROUTE_ID,
-  cronosChainId: 338, xitcoinChainId: "xitcoin-testnet-v2-1" });
+  cronosChainId: 338, xitcoinChainId: "xitcoin-testnet-pq-1" });
 const hash = (letter) => `0x${letter.repeat(64)}`;
 const intent = { transferId: hash("a"), approvalDigest: hash("b"), transactionDigest: hash("c") };
 async function fixture(run) {

@@ -19,11 +19,11 @@ import { evmAddressToBech32 } from "./address.js";
 // Golden vectors produced by the chain's own Go encoder are checked in
 // test/fixtures/xitcoin-chain-vectors.json; CI regenerates them from the
 // pinned pos-chain commit.
-export const XITCOIN_TESTNET_CHAIN_ID = "xitcoin-testnet-v2-1";
+export const XITCOIN_TESTNET_CHAIN_ID = "xitcoin-testnet-pq-1";
 // The pos-chain commit whose encoders and queries this release was verified
 // against (test/fixtures/xitcoin-chain-vectors.json). It binds the broadcast
 // ledger and must equal the submitter manifest's chainSchemaCommit.
-export const XITCOIN_CHAIN_SCHEMA_COMMIT = "cfe743d4f39d4f9e77ba4f0257ea3e3f21800dff";
+export const XITCOIN_CHAIN_SCHEMA_COMMIT = "611914b87a2b179073bd930671b7ac98ae6d2f73";
 export const XITCOIN_MAINNET_CHAIN_ID = "xitcoin";
 export const MSG_SUBMIT_ATTESTATION = "/cosmos.evm.bridge.v1.MsgSubmitAttestation";
 // Pays the matured outbound commissions held by the bridge module to the fee

@@ -24,7 +24,7 @@ const FEES = { count: 3, amount: "3000000000000000000" };
 
 function manifest(model) {
   return validateXitcoinTestnetManifest({ version: 1, mode: "testnet", destination: "xitcoin", releaseCommit: "a".repeat(40),
-    routeId: XITCOIN_TESTNET_ROUTE_ID, cronosChainId: 338, xitcoinChainId: "xitcoin-testnet-v2-1",
+    routeId: XITCOIN_TESTNET_ROUTE_ID, cronosChainId: 338, xitcoinChainId: "xitcoin-testnet-pq-1",
     relayStorePath: "/var/lib/xitcoin-bridge/coordinator/relay.sqlite", ledgerPath: "/var/lib/xitcoin-bridge/submitter-xitcoin/ledger.sqlite",
     keystorePath: "/var/lib/xitcoin-bridge/submitter-xitcoin-keystore/keystore.json", cycleIntervalMs: 5_000,
     xitcoin: { origins: model.urls, allowLoopbackHttp: false, chainSchemaCommit: XITCOIN_CHAIN_SCHEMA_COMMIT, signerSetVersion: "1",
@@ -182,7 +182,7 @@ test("MsgCollectOutboundFees encoding, its timeout height and its simulation res
   assert.deepEqual(message, Buffer.concat([Buffer.from([0x0a, SUBMITTER.length]), Buffer.from(SUBMITTER)]));
   assert.throws(() => encodeCollectOutboundFees({ submitter: "cosmos1abc" }));
   const base = { messageBytes: message, publicKey: SUBMITTER_KEY.compressedPublicKey, accountNumber: "5", sequence: "0",
-    gasLimit: "100000", feeAmount: "1", chainId: "xitcoin-testnet-v2-1" };
+    gasLimit: "100000", feeAmount: "1", chainId: "xitcoin-testnet-pq-1" };
   const doc = buildXitcoinSignDoc({ ...base, typeUrl: MSG_COLLECT_OUTBOUND_FEES, timeoutHeight: "130" });
   assert.ok(doc.bodyBytes.includes(Buffer.from(MSG_COLLECT_OUTBOUND_FEES)));
   // Always a timeout height for the payout, never one for an attestation; no other message.

@@ -73,13 +73,13 @@ async function approve(store, burn, vault, deadlineUnix, signerServices) {
 
 function isolatedSigners({ vault, proxies, comets }) {
   const providers = proxies.map((proxy) => new JsonRpcProvider(proxy.url, 338, { staticNetwork: true }));
-  const clients = comets.map((comet) => new CometBftHttpClient({ url: comet.url, chainId: "xitcoin-testnet-v2-1", allowHttp: true,
+  const clients = comets.map((comet) => new CometBftHttpClient({ url: comet.url, chainId: "xitcoin-testnet-pq-1", allowHttp: true,
     decodeBlock: decodeXitcoinOutboundBlock, decodeTransaction: decodeXitcoinOutboundTransaction }));
   const verifySource = createCanonicalSourceVerifier({ cronosRouteId: TESTNET_ROUTE_ID,
     cronosWatcher: new CronosFinalizedWatcher({ providers, vault, routeId: TESTNET_ROUTE_ID, confirmations: 3 }),
-    xitcoinWatcher: new XitcoinFinalizedWatcher({ clients, chainId: "xitcoin-testnet-v2-1", routeId: XITCOIN_TESTNET_ROUTE_ID, safetyLag: 2 }) });
+    xitcoinWatcher: new XitcoinFinalizedWatcher({ clients, chainId: "xitcoin-testnet-pq-1", routeId: XITCOIN_TESTNET_ROUTE_ID, safetyLag: 2 }) });
   const policy = createSignerPolicy({ routeIds: [XITCOIN_TESTNET_ROUTE_ID], cronosChainIds: [338],
-    xitcoinChainIds: ["xitcoin-testnet-v2-1"], cronosVaults: [vault], maximumAmount: (10n ** 21n).toString(), maximumDeadlineSeconds: 7_200 });
+    xitcoinChainIds: ["xitcoin-testnet-pq-1"], cronosVaults: [vault], maximumAmount: (10n ** 21n).toString(), maximumDeadlineSeconds: 7_200 });
   const journals = [0, 1, 2].map(() => new SignerApprovalJournal());
   // Each signer checks an explicit re-issue on the vault itself (the Xitcoin
   // quorum is never contacted for a release).
@@ -125,7 +125,7 @@ async function scenario(run, { version = "testnet", chainId = 338, burns = 1, ap
     writeFileSync(join(paths.credentials, "keystore-password"), "synthetic-local-test-password\n", { mode: 0o600 });
     chmodSync(paths.keystore, 0o600);
     const manifest = validateCronosTestnetManifest({ version: 1, mode: "testnet", destination: "cronos", releaseCommit: "a".repeat(40),
-      routeId: XITCOIN_TESTNET_ROUTE_ID, cronosChainId: 338, xitcoinChainId: "xitcoin-testnet-v2-1",
+      routeId: XITCOIN_TESTNET_ROUTE_ID, cronosChainId: 338, xitcoinChainId: "xitcoin-testnet-pq-1",
       relayStorePath: paths.store, ledgerPath: paths.ledger, keystorePath: paths.keystore, cycleIntervalMs: 1_000,
       cronos: { rpcUrls: proxies.map((proxy) => proxy.url), allowLoopbackHttp: true, vault: bridge.vault,
         vaultCodeHash: keccak256(await chain.rpc("eth_getCode", [bridge.vault, "latest"])), cronosRouteId: TESTNET_ROUTE_ID,
@@ -479,7 +479,7 @@ test("an approval that expired before submission is re-issued only after the vau
   const now = original.deadlineUnix + APPROVAL_REISSUE_GRACE_SECONDS + 1;
   const build = (transfer, deadlineUnix) => buildTransferApprovalRequest({ transfer: { ...transfer, state: "finalized" },
     routeId: XITCOIN_TESTNET_ROUTE_ID, cronosRouteId: TESTNET_ROUTE_ID, cronosChainId: 338, cronosVault: bridge.vault,
-    xitcoinChainId: "xitcoin-testnet-v2-1", signerSetVersion: 1, deadlineUnix });
+    xitcoinChainId: "xitcoin-testnet-pq-1", signerSetVersion: 1, deadlineUnix });
   const coordinator = (nowUnix) => returnExpiredApprovals({ store, build, nowUnix, windowSeconds: 1_800, verifyRetired: signerSet.verifyRetirement });
   assert.deepEqual(await coordinator(now), { returned: 0, processedElsewhere: 0, waiting: ["deadline_not_passed"], failed: [] });
   assert.equal(facts.relay(burn).state, "approved");
@@ -519,7 +519,7 @@ test("a given-up approval used by leaked signatures before its deadline complete
   const now = original.deadlineUnix + APPROVAL_REISSUE_GRACE_SECONDS + 1;
   const build = (transfer, deadlineUnix) => buildTransferApprovalRequest({ transfer: { ...transfer, state: "finalized" },
     routeId: XITCOIN_TESTNET_ROUTE_ID, cronosRouteId: TESTNET_ROUTE_ID, cronosChainId: 338, cronosVault: bridge.vault,
-    xitcoinChainId: "xitcoin-testnet-v2-1", signerSetVersion: 1, deadlineUnix });
+    xitcoinChainId: "xitcoin-testnet-pq-1", signerSetVersion: 1, deadlineUnix });
   const coordinator = () => returnExpiredApprovals({ store, build, nowUnix: now, windowSeconds: 1_800, verifyRetired: signerSet.verifyRetirement });
   assert.deepEqual(await coordinator(), { returned: 0, processedElsewhere: 1, waiting: ["transfer_processed"], failed: [] });
   assert.deepEqual(await coordinator(), { returned: 0, processedElsewhere: 0, waiting: ["awaiting_release_elsewhere"], failed: [] });

@@ -69,7 +69,7 @@ export function validateCoordinatorConfig(input) {
   const maximumAmount = text(policy.maximumAmount, "maximum amount");
   if (!/^[1-9][0-9]{0,77}$/.test(maximumAmount)) throw new Error("maximum amount is invalid");
   const xitcoin = keys(object(config.xitcoin, "Xitcoin config"), ["rpcUrls", "restUrls", "chainId", "safetyLag", "maxBatch", "allowLoopbackHttp"], "Xitcoin config");
-  if (xitcoin.chainId !== "xitcoin-testnet-v2-1") throw new Error("Xitcoin chain ID is not testnet");
+  if (xitcoin.chainId !== "xitcoin-testnet-pq-1") throw new Error("Xitcoin chain ID is not testnet");
   const signers = Array.isArray(config.signers) ? config.signers.map((signer) => ({ identity: text(signer?.identity, "signer identity"), url: text(signer?.url, "signer URL") })) : [];
   if (signers.length !== 3) throw new Error("exactly three signer transports are required");
   const authorizedSigners = Array.isArray(config.authorizedSigners) ? config.authorizedSigners.map(getAddress) : [];

@@ -13,7 +13,7 @@ const REQUIRED_ROLES = Object.freeze([
   "submitter-xitcoin",
   "submitter-cronos",
 ]);
-export const TESTNET_ROUTE_LABEL = "XTC:CRONOS-TESTNET:338:XITCOIN-TESTNET-V2-1";
+export const TESTNET_ROUTE_LABEL = "XTC:CRONOS-TESTNET:338:XITCOIN-TESTNET-PQ-1";
 export const TESTNET_ROUTE_ID = id(TESTNET_ROUTE_LABEL);
 const DEAD_ADDRESS = "0x000000000000000000000000000000000000dEaD";
 
@@ -84,8 +84,8 @@ export function validatePreflightManifest(manifest) {
   const cronosChainId = text(manifest.cronosChainId, "Cronos chain id");
   if (cronosChainId !== "338") throw new Error("Cronos Testnet chain id must be 338");
   const xitcoinChainId = text(manifest.xitcoinChainId, "Xitcoin chain id");
-  if (xitcoinChainId !== "xitcoin-testnet-v2-1") {
-    throw new Error("Xitcoin Testnet chain id must be xitcoin-testnet-v2-1");
+  if (xitcoinChainId !== "xitcoin-testnet-pq-1") {
+    throw new Error("Xitcoin Testnet chain id must be xitcoin-testnet-pq-1");
   }
   const cronosRouteLabel = text(manifest.cronosRouteLabel, "Cronos route label");
   if (cronosRouteLabel !== TESTNET_ROUTE_LABEL) throw new Error("Cronos testnet route label is not canonical");

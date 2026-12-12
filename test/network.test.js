@@ -23,7 +23,7 @@ function rpcFetch(calls, overrides = {}) {
     calls.push({ path: url.pathname, search: url.search, options });
     if (overrides[url.pathname]) return overrides[url.pathname](url);
     if (url.pathname === "/status") return json({ result: {
-      node_info: { network: "xitcoin-testnet-v2-1" },
+      node_info: { network: "xitcoin-testnet-pq-1" },
       sync_info: { latest_block_height: "102", catching_up: false },
     } });
     if (url.pathname === "/block") return json({ result: {
@@ -42,7 +42,7 @@ function rpcFetch(calls, overrides = {}) {
 function client(fetchImpl = rpcFetch([])) {
   return new CometBftHttpClient({
     url: "https://rpc-a.example.test",
-    chainId: "xitcoin-testnet-v2-1",
+    chainId: "xitcoin-testnet-pq-1",
     decodeBlock: ({ height }) => height === 90 ? [{
       routeId: "route", transactionHash: txHash, messageIndex: 0, requestId: blockHash,
       sender: "xtc1yg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3z97g2qj", destination: "0x3333333333333333333333333333333333333333",
@@ -88,7 +88,7 @@ test("connects only independent Cronos providers on the pinned chain", async () 
 test("CometBFT client verifies identity and produces watcher-compatible records", async () => {
   const calls = [];
   const adapter = client(rpcFetch(calls));
-  assert.deepEqual(await adapter.status(), { chainId: "xitcoin-testnet-v2-1", height: 102 });
+  assert.deepEqual(await adapter.status(), { chainId: "xitcoin-testnet-pq-1", height: 102 });
   assert.deepEqual(await adapter.block(90), { height: 90, hash: blockHash, transactionHashes: [] });
   const events = await adapter.outboundTransfers(90, 91);
   assert.equal(events.length, 1);
@@ -110,7 +110,7 @@ test("CometBFT client rejects wrong networks, oversized responses and embedded c
 
   const oversized = new CometBftHttpClient({
     url: "https://rpc-a.example.test",
-    chainId: "xitcoin-testnet-v2-1",
+    chainId: "xitcoin-testnet-pq-1",
     decodeBlock: () => [],
     decodeTransaction: () => [],
     maxResponseBytes: 10,
@@ -129,7 +129,7 @@ test("CometBFT client rejects wrong networks, oversized responses and embedded c
 test("default CometBFT transport does not depend on global fetch", () => {
   const adapter = new CometBftHttpClient({
     url: "https://rpc-a.example.test",
-    chainId: "xitcoin-testnet-v2-1",
+    chainId: "xitcoin-testnet-pq-1",
     decodeBlock: () => [],
     decodeTransaction: () => [],
   });
@@ -140,7 +140,7 @@ test("default CometBFT transport does not depend on global fetch", () => {
 
 test("Xitcoin client collection requires independent HTTPS origins", () => {
   const options = {
-    chainId: "xitcoin-testnet-v2-1",
+    chainId: "xitcoin-testnet-pq-1",
     decodeBlock: () => [],
     decodeTransaction: () => [],
     fetchImpl: rpcFetch([]),
@@ -249,7 +249,7 @@ test("CometBFT client passes its skipped-event handler to the canonical decoders
   const seen = [];
   const decode = (input) => { seen.push(input.onSkip); return []; };
   const onSkip = () => {};
-  const client = new CometBftHttpClient({ url: "https://xitcoin.example", chainId: "xitcoin-testnet-v2-1", decodeBlock: decode,
+  const client = new CometBftHttpClient({ url: "https://xitcoin.example", chainId: "xitcoin-testnet-pq-1", decodeBlock: decode,
     decodeTransaction: decode, onSkip, fetchImpl: async (target) => {
       const path = new URL(target).pathname;
       const result = path === "/block" ? { block: { header: { height: "3" }, data: { txs: [] } }, block_id: { hash: "AB".repeat(32) } }
@@ -301,7 +301,7 @@ test("Xitcoin clients and ethers providers never follow redirects or inflate unb
     response.end(bomb);
   });
   try {
-    const [first] = connectXitcoinClients({ urls: [url, other], allowHttp: true, chainId: "xitcoin-testnet-v2-1",
+    const [first] = connectXitcoinClients({ urls: [url, other], allowHttp: true, chainId: "xitcoin-testnet-pq-1",
       decodeBlock: decodeXitcoinOutboundBlock, decodeTransaction: () => [] });
     await assert.rejects(() => first.status(), (error) => error.code === "http_status" && error.httpStatus === 302);
     const before = process.memoryUsage().rss;

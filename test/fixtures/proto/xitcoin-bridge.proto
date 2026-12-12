@@ -58,7 +58,9 @@ message OutboundTransferRecord {
   string sender = 3;
   // destination is the Cronos recipient in its EIP-55 form.
   string destination = 4;
-  // amount is the burned amount in atomic units, canonical decimal.
+  // amount is the net amount in atomic units, canonical decimal: the amount
+  // burned on Xitcoin, hashed into the request ID and released by the Cronos
+  // vault.
   string amount = 5;
   // nonce is the outbound nonce hashed into the request ID.
   uint64 nonce = 6;
@@ -67,4 +69,43 @@ message OutboundTransferRecord {
   // tx_hash is the SHA-256 hash of the burning transaction bytes, uppercase
   // hex without 0x.
   string tx_hash = 8;
+  // gross_amount is the amount the sender paid (amount + fee_amount), and
+  // fee_amount the bridge commission sent to the fee collector, both
+  // canonical decimals. Both are empty in a record written before
+  // commissions existed (gross = amount, no fee).
+  string gross_amount = 9;
+  string fee_amount = 10;
+}
+
+// OutboundFeeEscrow is the commission of one outbound transfer, held by the
+// bridge module account until matures_unix and then paid, by
+// MsgCollectOutboundFees, to the fee collector in force at that time (store
+// key 0x10 || matures_unix || request ID). It is never burned.
+message OutboundFeeEscrow {
+  reserved 3;
+  reserved "fee_collector";
+
+  string request_id = 1;
+  // fee is the held commission in atomic units, canonical decimal.
+  string fee = 2;
+  // matures_unix is the block time of the burn plus the holding period, or
+  // a later time when a payout failed and was deferred.
+  int64 matures_unix = 4;
+}
+
+// FeeParams are the bridge commission parameters, stored at bridge store key
+// 0x0f and changed only by the bridge authority (MsgUpdateFeeParams). The
+// commission is paid by the client, in the transaction that mints or burns.
+message FeeParams {
+  // fee_bps is the commission in basis points of the amount (10 = 0.10 %),
+  // at most 100 (1 %).
+  uint32 fee_bps = 1;
+  // min_outbound_fee is the minimum commission of an outbound transfer in
+  // atomic units, canonical decimal ("0" for none), at most 100 XTC. It
+  // covers the CRO gas of the release on Cronos.
+  string min_outbound_fee = 2;
+  // fee_collector is the Xitcoin account (bech32) that receives the
+  // commissions. Required when a commission can be charged; never a module
+  // or blocked account.
+  string fee_collector = 3;
 }

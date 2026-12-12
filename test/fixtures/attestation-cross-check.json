@@ -11,7 +11,7 @@
   },
   "vectors": [
     {
-      "chainId": "xitcoin-testnet-v2-1",
+      "chainId": "xitcoin-testnet-pq-1",
       "sourceChainId": "338",
       "id": "0x60e1081b4354c658cfe771da1042e6122798577367f118f0cc589b081a535566",
       "payloadHash": "0x9eeac63a8ad1fe3b14f939b15cd13dd703bc4634b735defe5fb2725e64098bef",

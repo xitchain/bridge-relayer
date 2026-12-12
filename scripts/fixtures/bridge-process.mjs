@@ -21,7 +21,7 @@ http.request = https.request = http.get = https.get = net.connect = net.createCo
 const statePath = process.argv[2];
 const wallets = [1, 2, 3].map(n => new Wallet(`0x${n.toString(16).padStart(64, '0')}`));
 const route = XITCOIN_TESTNET_ROUTE_ID;
-const cosmosChainId = 'xitcoin-testnet-v2-1';
+const cosmosChainId = 'xitcoin-testnet-pq-1';
 const vault = '0x2222222222222222222222222222222222222222';
 const recipient = '0x1111111111111111111111111111111111111111';
 const cosmos = evmAddressToBech32(recipient);
@@ -77,7 +77,7 @@ function inboundPayload(args, ref, deposit) {
 }
 // Shared with pos-chain x/bridge/types/remediation_test.go.
 function crossCheckVector() {
-  return [['xitcoin-testnet-v2-1', '338'], ['xitcoin', '25']].map(([chainId, sourceChainId]) => {
+  return [['xitcoin-testnet-pq-1', '338'], ['xitcoin', '25']].map(([chainId, sourceChainId]) => {
     // The shared pos-chain cross-check vector (remediation_test.go) fixes its own route string.
     const attestation = { destinationChainId: chainId, routeId: 'cronos-testnet-xitcoin-testnet', direction: DIRECTION_INBOUND, sourceChainId, sourceRef: `0x${'aa'.repeat(32)}`, nonce: '7', destination: 'xtc1zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg32rdvg9', amount: '1000000000000000000', deadlineUnix: '1800000000' };
     return { chainId, sourceChainId, id: attestationId(attestation), payloadHash: attestationPayloadHash(attestation), digest: attestationDigest(attestation) };

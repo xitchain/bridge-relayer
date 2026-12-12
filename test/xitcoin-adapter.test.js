@@ -21,7 +21,7 @@ const nowUnix = () => Math.floor(Date.now() / 1000);
 
 function manifest(model, patch = {}) {
   return validateXitcoinTestnetManifest({ version: 1, mode: "testnet", destination: "xitcoin", releaseCommit: "a".repeat(40),
-    routeId: XITCOIN_TESTNET_ROUTE_ID, cronosChainId: 338, xitcoinChainId: "xitcoin-testnet-v2-1",
+    routeId: XITCOIN_TESTNET_ROUTE_ID, cronosChainId: 338, xitcoinChainId: "xitcoin-testnet-pq-1",
     relayStorePath: "/var/lib/xitcoin-bridge/coordinator/relay.sqlite", ledgerPath: "/var/lib/xitcoin-bridge/submitter-xitcoin/ledger.sqlite",
     keystorePath: "/var/lib/xitcoin-bridge/submitter-xitcoin-keystore/keystore.json", cycleIntervalMs: 5_000,
     xitcoin: { origins: model.urls, allowLoopbackHttp: false, chainSchemaCommit: XITCOIN_CHAIN_SCHEMA_COMMIT, signerSetVersion: "1",
@@ -46,7 +46,7 @@ function setup({ origins = 2, patch, recipient = RECIPIENT, deadlineUnix = nowUn
       amount: "1000000000000000000", nonce: "7" }) };
   const request = JSON.parse(JSON.stringify(buildTransferApprovalRequest({ transfer: { ...transfer, state: "finalized" },
     routeId: XITCOIN_TESTNET_ROUTE_ID, cronosRouteId: TESTNET_ROUTE_ID, cronosChainId: 338, cronosVault: VAULT,
-    xitcoinChainId: "xitcoin-testnet-v2-1", deadlineUnix })));
+    xitcoinChainId: "xitcoin-testnet-pq-1", deadlineUnix })));
   const approvals = sign(request);
   const transferId = attestationId({ ...request.payload, direction: request.direction });
   const stored = { transfer, request, approvals, transferId, nowUnix: nowUnix() };
@@ -88,7 +88,7 @@ test("assess, sign, first send and finality on the attestation record", async ()
   assert.deepEqual(await observe(context, row), { action: "pending" }); // confirmations not reached
   context.model.state.height = 102;
   assert.deepEqual(await observe(context, row), { action: "finalized", blockNumber: 100, blockHash: context.model.blockHash(100) });
-  assert.deepEqual(xitcoinLedgerBinding(context.config), { destination: "xitcoin", chainId: "xitcoin-testnet-v2-1",
+  assert.deepEqual(xitcoinLedgerBinding(context.config), { destination: "xitcoin", chainId: "xitcoin-testnet-pq-1",
     routeId: XITCOIN_TESTNET_ROUTE_ID, target: "x/bridge", targetIdentity: XITCOIN_CHAIN_SCHEMA_COMMIT, account: SUBMITTER });
 });
 

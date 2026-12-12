@@ -17,7 +17,7 @@ import { TESTNET_ROUTE_ID } from "../src/preflight.js";
 const bindings = {
   cronos: { destination: "cronos", chainId: "338", routeId: XITCOIN_TESTNET_ROUTE_ID,
     target: "0x1c94273C0b199b139D82da3786C9eCbE189D5919", targetIdentity: `0x${"c".repeat(64)}`, account: signers[2] },
-  xitcoin: { destination: "xitcoin", chainId: "xitcoin-testnet-v2-1", routeId: XITCOIN_TESTNET_ROUTE_ID,
+  xitcoin: { destination: "xitcoin", chainId: "xitcoin-testnet-pq-1", routeId: XITCOIN_TESTNET_ROUTE_ID,
     target: "x/bridge", targetIdentity: "5ec8692e8fc1813d0892ee535af1a73953a1c4fb", account: evmAddressToBech32(signers[2]) },
 };
 const NOW = 1_900_000_000_000;
@@ -654,7 +654,7 @@ test("RelayStore re-issue requests and returns are conditional on the exact row,
 function buildRequest(store, sourceChain, sourceRef, deadlineUnix) {
   return buildTransferApprovalRequest({ transfer: { ...store.get(sourceChain, sourceRef), state: "finalized" }, routeId: XITCOIN_TESTNET_ROUTE_ID,
     cronosRouteId: TESTNET_ROUTE_ID, cronosChainId: 338, cronosVault: "0x1c94273C0b199b139D82da3786C9eCbE189D5919",
-    xitcoinChainId: "xitcoin-testnet-v2-1", signerSetVersion: 1, deadlineUnix });
+    xitcoinChainId: "xitcoin-testnet-pq-1", signerSetVersion: 1, deadlineUnix });
 }
 
 for (const destination of ["cronos", "xitcoin"]) {
