@@ -29,7 +29,7 @@ export async function inspectSubmitter(options, dependencies) {
 }
 
 // Only an explicit root-owned `testnet` manifest builds a runtime (Cronos
-// chain ID 338 or Xitcoin chain ID xitcoin-testnet-v2-1; both mainnets are
+// chain ID 338 or Xitcoin chain ID xitcoin-testnet-pq-1; both mainnets are
 // rejected by the manifest). Every disabled manifest refuses, as in phase one.
 export async function buildSubmitterRuntime(options, dependencies = {}) {
   const manifest = await verifiedManifest(options, dependencies);

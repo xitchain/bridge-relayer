@@ -14,7 +14,7 @@ const CONFIG = Object.freeze({
   listen: { host: "127.0.0.1", port: 43101 },
   policy: {
     routeId: XITCOIN_TESTNET_ROUTE_ID,
-    cronosRouteId: "0x21121c16b53a726056a6683f00c7eb4da5501ce8a2abc8a4677e06f1e94b5cd9",
+    cronosRouteId: "0x1e886fc052308af260c6060c2064362760ece341f8ee0ca1f77d1b7f20dbc0e7",
     cronosChainId: 338,
     cronosVault: "0x1111111111111111111111111111111111111111",
     maximumAmount: "1000",
@@ -27,7 +27,7 @@ const CONFIG = Object.freeze({
   xitcoin: {
     rpcUrls: ["https://xitcoin-a.example.test", "http://127.0.0.1:41657"],
     restUrls: ["https://xitcoin-a-rest.example.test", "http://127.0.0.1:41317"],
-    chainId: "xitcoin-testnet-v2-1",
+    chainId: "xitcoin-testnet-pq-1",
     safetyLag: 1,
     allowLoopbackHttp: true,
   },
@@ -37,8 +37,8 @@ test("accepts only a strict pinned testnet signer configuration", () => {
   const config = validateSignerConfig(CONFIG);
   assert.equal(config.identity, "signer-1");
   assert.equal(config.policy.cronosChainId, 338);
-  assert.equal(config.policy.cronosRouteId, "0x21121c16b53a726056a6683f00c7eb4da5501ce8a2abc8a4677e06f1e94b5cd9");
-  assert.equal(config.xitcoin.chainId, "xitcoin-testnet-v2-1");
+  assert.equal(config.policy.cronosRouteId, "0x1e886fc052308af260c6060c2064362760ece341f8ee0ca1f77d1b7f20dbc0e7");
+  assert.equal(config.xitcoin.chainId, "xitcoin-testnet-pq-1");
   assert.throws(() => validateSignerConfig({ ...CONFIG, unexpected: true }), /unsupported/);
   // Pinned release, and at least two Cronos confirmations as the submitters.
   const { releaseCommit, ...unpinned } = CONFIG;
@@ -114,7 +114,7 @@ test("composes both independent watchers and starts only after credentials load"
   assert.equal(calls.find(([name]) => name === "verifier")[1].cronosWatcher.routeId, CONFIG.policy.cronosRouteId);
   assert.equal(calls.find(([name]) => name === "journal")[1], CONFIG.journalPath);
   assert.equal(calls.find(([name]) => name === "service")[1].journal.path, CONFIG.journalPath);
-  assert.deepEqual([...calls.find(([name]) => name === "service")[1].policy.destinations], ["xitcoin-testnet-v2-1"]);
+  assert.deepEqual([...calls.find(([name]) => name === "service")[1].policy.destinations], ["xitcoin-testnet-pq-1"]);
   assert.equal(calls.find(([name]) => name === "service")[1].verifyRetirement, "verify-retirement");
   const retirement = calls.find(([name]) => name === "retirement")[1];
   assert.deepEqual(retirement.xitcoinOrigins, [{ rpcUrl: CONFIG.xitcoin.rpcUrls[0], restUrl: CONFIG.xitcoin.restUrls[0] },

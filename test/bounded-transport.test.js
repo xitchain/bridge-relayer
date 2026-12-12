@@ -105,12 +105,12 @@ test("JSON-RPC responses must match id and version and carry exactly one result 
 });
 
 test("CometBFT client receives only byte-bounded bodies through the injected fetch", async () => {
-  const body = { jsonrpc: "2.0", id: -1, result: { node_info: { network: "xitcoin-testnet-v2-1" }, sync_info: { latest_block_height: "9", catching_up: false } } };
-  const make = (fetchImpl, maxBytes = 4096) => new CometBftHttpClient({ url: "https://xitcoin.example", chainId: "xitcoin-testnet-v2-1",
+  const body = { jsonrpc: "2.0", id: -1, result: { node_info: { network: "xitcoin-testnet-pq-1" }, sync_info: { latest_block_height: "9", catching_up: false } } };
+  const make = (fetchImpl, maxBytes = 4096) => new CometBftHttpClient({ url: "https://xitcoin.example", chainId: "xitcoin-testnet-pq-1",
     decodeBlock: decodeXitcoinOutboundBlock, decodeTransaction: decodeXitcoinOutboundTransaction,
     fetchImpl: createBoundedGetFetch({ maxBytes, fetchImpl }) });
   let redirect;
-  assert.deepEqual(await make(async (_url, init) => { redirect = init.redirect; return json(body); }).status(), { chainId: "xitcoin-testnet-v2-1", height: 9 });
+  assert.deepEqual(await make(async (_url, init) => { redirect = init.redirect; return json(body); }).status(), { chainId: "xitcoin-testnet-pq-1", height: 9 });
   assert.equal(redirect, "error");
   await assert.rejects(make(async () => stream([new Uint8Array(4097)]), 4096).status(), code("response_too_large"));
   await assert.rejects(make(async () => json(body, { status: 503 })).status(), code("http_status"));

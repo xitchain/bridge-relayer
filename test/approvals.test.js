@@ -114,7 +114,7 @@ test("one malformed or unauthorized response does not sink a round that still re
 
 test("inbound approvals bind the destination Xitcoin chain ID", () => {
   const mainnet = inbound();
-  const testnet = buildApprovalRequest({ direction: DIRECTION_INBOUND, payload: { ...mainnet.payload, destinationChainId: "xitcoin-testnet-v2-1" } });
+  const testnet = buildApprovalRequest({ direction: DIRECTION_INBOUND, payload: { ...mainnet.payload, destinationChainId: "xitcoin-testnet-pq-1" } });
   assert.notEqual(mainnet.digest, testnet.digest);
   assert.throws(() => buildApprovalRequest({ direction: DIRECTION_INBOUND, payload: { ...mainnet.payload, destinationChainId: undefined } }), /chain ID/);
   assert.throws(() => buildApprovalRequest({ direction: DIRECTION_INBOUND, payload: { ...mainnet.payload, sourceChainId: "cronos" } }), /source chain ID/);

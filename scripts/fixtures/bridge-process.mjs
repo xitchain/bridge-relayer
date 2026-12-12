@@ -21,7 +21,7 @@ http.request = https.request = http.get = https.get = net.connect = net.createCo
 const statePath = process.argv[2];
 const wallets = [1, 2, 3].map(n => new Wallet(`0x${n.toString(16).padStart(64, '0')}`));
 const route = XITCOIN_TESTNET_ROUTE_ID;
-const cosmosChainId = 'xitcoin-testnet-v2-1';
+const cosmosChainId = 'xitcoin-testnet-pq-1';
 const vault = '0x2222222222222222222222222222222222222222';
 const recipient = '0x1111111111111111111111111111111111111111';
 const cosmos = evmAddressToBech32(recipient);

@@ -33,7 +33,7 @@ the process must never select one provider silently.
 - Never place API keys, usernames or passwords inside an RPC URL. Inject secret
   headers only in a private runtime wrapper outside this public repository.
 - For testnet preflight and canary runs, pin Cronos EVM Testnet chain ID `338`
-  and the canonical Xitcoin CometBFT chain ID `xitcoin-testnet-v2-1` before any
+  and the canonical Xitcoin CometBFT chain ID `xitcoin-testnet-pq-1` before any
   scan begins. Reject Cronos mainnet chain ID `25` in the testnet profile.
 - Reject catching-up Xitcoin nodes, redirects, oversized responses and malformed
   JSON instead of silently retrying a different interpretation.
@@ -86,7 +86,7 @@ Operators must never delete a pending database merely to clear an error.
 - Inject `verifySource` and `signDigest` from private runtime adapters. The
   public service neither loads nor stores private keys.
 - Pin the Xitcoin route ID exactly as the bridge module stores it (on testnet
-  `0x21121c16...5cd9`, see [PROTOCOL.md](PROTOCOL.md#route-identity)) and the
+  `0x1e886fc0...c0e7`, see [PROTOCOL.md](PROTOCOL.md#route-identity)) and the
   deployed Cronos `bytes32` route ID independently; never derive either from a
   display label. Also pin
   the Cronos chain ID, the destination Xitcoin chain ID, vault, maximum amount
@@ -615,7 +615,7 @@ Resolve, by owner decision and without touching the broadcast ledger:
 ## Xitcoin testnet submitter
 
 - Run it only from a root-owned `testnet` manifest pinned to chain ID
-  `xitcoin-testnet-v2-1`, the stored route ID, the signer set and version, the
+  `xitcoin-testnet-pq-1`, the stored route ID, the signer set and version, the
   chain schema commit of this release and a dedicated submitter account used by
   no other program, Cosmos or EVM (an EVM transaction from the same key uses
   the same sequence and halts the submitter).

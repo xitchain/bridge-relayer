@@ -87,7 +87,7 @@ state tampering or rollback. Do not delete pending state to change releases.
 
 ## Remaining activation blockers
 
-- Xitcoin: implemented for testnet chain ID `xitcoin-testnet-v2-1` by the
+- Xitcoin: implemented for testnet chain ID `xitcoin-testnet-pq-1` by the
   [Xitcoin testnet submitter](SUBMITTERS.md#xitcoin-testnet-submitter): the
   signed SIGN_MODE_DIRECT eth_secp256k1 transaction (chain-generated vectors and
   acceptance by a real xitcoind node), account number and sequence lookup with
@@ -155,7 +155,7 @@ adapters. It supplies no broadcast permission and leaves startup disabled.
 [transaction schema](../test/fixtures/proto/xitcoin-tx.proto) (verbatim except
 for `go_package`) and the generated `tx.pb.go`
 marshal tags at the same pos-chain commit. It binds the local plan to
-`xitcoin-testnet-v2-1`, source chain `338`, and the disabled manifest route.
+`xitcoin-testnet-pq-1`, source chain `338`, and the disabled manifest route.
 It verifies every signature against an explicitly supplied three-member set,
 rejects duplicate/unauthorized approvals and altered request digests, and requires
 strictly increasing recovered EVM addresses (numeric 20-byte address order), as
@@ -189,7 +189,7 @@ Those dependency declarations alone do not validate this relayer's TxRaw,
 AuthInfo, SignDoc, public-key Any, signer account type, account query responses,
 fees, execution response handling or finality verifier. None is fabricated here.
 Testnets commit `1633957e805f6782b201a623335c9eebafa0cece`,
-`xitcoin-testnet-v2-1/chain.json`, identifies `axtc` and a disabled, unconfigured
+`xitcoin-testnet-pq-1/chain.json`, identifies `axtc` and a disabled, unconfigured
 bridge route; no live endpoint was queried. `mayBroadcast` remains false.
 
 Coordinator source evidence is structurally validated when supplied, but remains
@@ -284,13 +284,13 @@ fail-closed cap applies to signer responses as well as destination fixtures.
 The offline release plan and custody inspection compared the vault route with
 `keccak256("cronos-testnet-xitcoin-testnet")`. The deployed testnet vault,
 preflight, signer and coordinator configuration pin `TESTNET_ROUTE_ID`
-(`0x21121c16...`), as PROTOCOL.md requires. Both checks now use the deployed
+(`0x1e886fc0...`), as PROTOCOL.md requires. Both checks now use the deployed
 route; a regression test rejects the label hash.
 
 ## Xitcoin route identity fix
 
-The live `xitcoin-testnet-v2-1` route was initialised with the Cronos `bytes32`
-route ID in its stored form (`0x21121c16...5cd9`), but the relayer signed and
+The live `xitcoin-testnet-pq-1` route was initialised with the Cronos `bytes32`
+route ID in its stored form (`0x1e886fc0...c0e7`), but the relayer signed and
 submitted the label `cronos-testnet-xitcoin-testnet`, and compared outbound
 events with it. The chain compares the route ID byte for byte and hashes it into
 the approval digest, so every inbound submission would have failed with

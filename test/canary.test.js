@@ -13,7 +13,7 @@ function plan(overrides = {}) {
     preflightDigest: "bb".repeat(32),
     routeId: XITCOIN_TESTNET_ROUTE_ID,
     cronosChainId: "338",
-    xitcoinChainId: "xitcoin-testnet-v2-1",
+    xitcoinChainId: "xitcoin-testnet-pq-1",
     startsAtUnix: 1000,
     expiresAtUnix: 1600,
     maximumTransfers: 2,
@@ -44,7 +44,7 @@ test("rejects moving releases, excessive windows and noncanonical limits", () =>
   assert.throws(() => validateCanaryPlan(plan({ maximumTransfers: 3 })), /exactly two/);
   assert.throws(() => validateCanaryPlan(plan({ cronosChainId: "25" })), /must be 338/);
   assert.throws(() => validateCanaryPlan(plan({ routeId: "cronos-xitcoin-xtc-v1" })), /not canonical/);
-  assert.throws(() => validateCanaryPlan(plan({ xitcoinChainId: "xitcoin-testnet-1" })), /must be xitcoin-testnet-v2-1/);
+  assert.throws(() => validateCanaryPlan(plan({ xitcoinChainId: "xitcoin-testnet-1" })), /must be xitcoin-testnet-pq-1/);
   assert.throws(() => validateCanaryPlan(plan({ directions: ["xitcoin_to_cronos", "cronos_to_xitcoin"] })), /canonical directions/);
 });
 

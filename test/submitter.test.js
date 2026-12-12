@@ -12,7 +12,7 @@ import { XITCOIN_TESTNET_ROUTE_ID } from "../src/protocol.js";
 import { XITCOIN_CHAIN_SCHEMA_COMMIT } from "../src/xitcoin-transaction.js";
 
 const manifest = (destination = "xitcoin") => ({ version: 1, mode: "disabled", destination,
-  releaseCommit: "a".repeat(40), routeId: XITCOIN_TESTNET_ROUTE_ID, cronosChainId: 338, xitcoinChainId: "xitcoin-testnet-v2-1" });
+  releaseCommit: "a".repeat(40), routeId: XITCOIN_TESTNET_ROUTE_ID, cronosChainId: 338, xitcoinChainId: "xitcoin-testnet-pq-1" });
 const modulePath = `/opt/xitcoin-bridge-relayer/${"a".repeat(40)}/src/submitter-cli.js`;
 const metadata = (overrides = {}) => ({ uid: 0, mode: 0o100644, size: 300, isFile: () => true, isDirectory: () => true, ...overrides });
 const trustedStat = async () => metadata();
@@ -212,12 +212,12 @@ test("release traversal rejects every higher unsafe ancestor after a trusted src
 const testnetSigners = ["0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf", "0x2B5AD5c4795c026514f8317c7a215E218DcCD6cF",
   "0x6813Eb9362372EEF6200f3b1dbC3f819671cBA69"];
 const testnet = (patch = {}, cronosPatch = {}, xitcoinPatch = {}) => ({ version: 1, mode: "testnet", destination: "cronos",
-  releaseCommit: "a".repeat(40), routeId: XITCOIN_TESTNET_ROUTE_ID, cronosChainId: 338, xitcoinChainId: "xitcoin-testnet-v2-1",
+  releaseCommit: "a".repeat(40), routeId: XITCOIN_TESTNET_ROUTE_ID, cronosChainId: 338, xitcoinChainId: "xitcoin-testnet-pq-1",
   relayStorePath: "/var/lib/xitcoin-bridge/coordinator/relay.sqlite", ledgerPath: "/var/lib/xitcoin-bridge/submitter-cronos/ledger.sqlite",
   keystorePath: "/var/lib/xitcoin-bridge/submitter-cronos-keystore/keystore.json", cycleIntervalMs: 5000,
   cronos: { rpcUrls: ["https://cronos-a.example/rpc", "https://cronos-b.example/rpc"], allowLoopbackHttp: false,
     vault: "0x1c94273C0b199b139D82da3786C9eCbE189D5919", vaultCodeHash: `0x${"ab".repeat(32)}`,
-    cronosRouteId: "0x21121c16b53a726056a6683f00c7eb4da5501ce8a2abc8a4677e06f1e94b5cd9", signerSetVersion: "1",
+    cronosRouteId: "0x1e886fc052308af260c6060c2064362760ece341f8ee0ca1f77d1b7f20dbc0e7", signerSetVersion: "1",
     authorizedSigners: [...testnetSigners], submitter: "0xe1AB8145F7E55DC933d51a18c793F901A3A0b276", confirmations: 12,
     maxAmount: "100000000000000000000", gasLimit: "400000", maxGasPrice: "5000000000000", maxFee: "2000000000000000000",
     minDeadlineMarginSeconds: 120, maxBroadcastAttempts: 5,
@@ -291,7 +291,7 @@ test("testnet inspection is offline and unready; a Cronos testnet manifest build
 
 // Xitcoin testnet submission mode.
 const xitcoinTestnet = (patch = {}, xitcoinPatch = {}, cronosPatch = {}) => ({ version: 1, mode: "testnet", destination: "xitcoin",
-  releaseCommit: "a".repeat(40), routeId: XITCOIN_TESTNET_ROUTE_ID, cronosChainId: 338, xitcoinChainId: "xitcoin-testnet-v2-1",
+  releaseCommit: "a".repeat(40), routeId: XITCOIN_TESTNET_ROUTE_ID, cronosChainId: 338, xitcoinChainId: "xitcoin-testnet-pq-1",
   relayStorePath: "/var/lib/xitcoin-bridge/coordinator/relay.sqlite", ledgerPath: "/var/lib/xitcoin-bridge/submitter-xitcoin/ledger.sqlite",
   keystorePath: "/var/lib/xitcoin-bridge/submitter-xitcoin-keystore/keystore.json", cycleIntervalMs: 5000,
   xitcoin: { origins: [{ rpcUrl: "https://xitcoin-a.example/rpc", restUrl: "https://xitcoin-a-api.example" },
@@ -302,7 +302,7 @@ const xitcoinTestnet = (patch = {}, xitcoinPatch = {}, cronosPatch = {}) => ({ v
   maxGasPrice: "100000000000", maxFee: "60000000000000000", minDeadlineMarginSeconds: 120, maxResendIntervalSeconds: 3_600,
   stalledAlertSeconds: 21_600, ...xitcoinPatch },
   cronos: { rpcUrls: ["https://cronos-a.example/rpc", "https://cronos-b.example/rpc"], allowLoopbackHttp: false,
-    vault: "0x1c94273C0b199b139D82da3786C9eCbE189D5919", cronosRouteId: "0x21121c16b53a726056a6683f00c7eb4da5501ce8a2abc8a4677e06f1e94b5cd9",
+    vault: "0x1c94273C0b199b139D82da3786C9eCbE189D5919", cronosRouteId: "0x1e886fc052308af260c6060c2064362760ece341f8ee0ca1f77d1b7f20dbc0e7",
     confirmations: 12, ...cronosPatch },
   ...patch });
 

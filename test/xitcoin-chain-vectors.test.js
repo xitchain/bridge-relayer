@@ -19,9 +19,9 @@ const attestation = (routeId = vectors.attestation.routeId) => ({ destinationCha
   deadlineUnix: vectors.attestation.deadlineUnix });
 
 test("the relayer route is the route ID the chain stores and signs, never the display label", () => {
-  assert.equal(vectors.chainId, "xitcoin-testnet-v2-1");
+  assert.equal(vectors.chainId, "xitcoin-testnet-pq-1");
   assert.equal(vectors.attestation.routeId, XITCOIN_TESTNET_ROUTE_ID);
-  assert.equal(XITCOIN_TESTNET_ROUTE_ID, "0x21121c16b53a726056a6683f00c7eb4da5501ce8a2abc8a4677e06f1e94b5cd9");
+  assert.equal(XITCOIN_TESTNET_ROUTE_ID, "0x1e886fc052308af260c6060c2064362760ece341f8ee0ca1f77d1b7f20dbc0e7");
   // A deployment fact on testnet, pinned on both sides independently.
   assert.equal(XITCOIN_TESTNET_ROUTE_ID, TESTNET_ROUTE_ID.toLowerCase());
   assert.notEqual(cronosRouteId("cronos-testnet-xitcoin-testnet"), TESTNET_ROUTE_ID);

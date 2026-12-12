@@ -62,7 +62,7 @@ recovery and duplicate-broadcast prevention without contacting a network.
 The testnet preflight validates a commit-pinned release, separated locked
 identities, private paths, disabled services and independently verified chain
 identities before any canary is authorized. It pins Cronos EVM Testnet chain ID
-`338`, Xitcoin chain ID `xitcoin-testnet-v2-1` and rejects Cronos mainnet chain
+`338`, Xitcoin chain ID `xitcoin-testnet-pq-1` and rejects Cronos mainnet chain
 ID `25`.
 The controlled-canary plan binds a short authorization window to the release
 and preflight digests, permits exactly one bounded transfer in each direction,
@@ -100,7 +100,7 @@ code, route, signer set, account and fee caps; bounded independent RPC reads;
 Xitcoin source finality; and receipt, `Released` event and transaction-input
 verification with finality depth. Another explicit `testnet` manifest enables
 the [Xitcoin testnet submitter](docs/SUBMITTERS.md#xitcoin-testnet-submitter)
-for chain ID `xitcoin-testnet-v2-1` only (mainnet `xitcoin` is rejected): one
+for chain ID `xitcoin-testnet-pq-1` only (mainnet `xitcoin` is rejected): one
 signed SIGN_MODE_DIRECT eth_secp256k1 transaction carrying
 `MsgSubmitAttestation` per Cronos deposit, encoded exactly as the chain's own
 Go code encodes it, with the stored route ID, sequence ownership, gas from

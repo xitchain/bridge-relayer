@@ -297,7 +297,7 @@ export function ledgerBinding(input) {
       if (value.chainId !== "338" || !hash(value.targetIdentity) || value.targetIdentity === EMPTY_CODE_HASH
           || evmAccount(value.target) === evmAccount(value.account)) throw failure();
     } else if (value.destination === "xitcoin") {
-      if (value.chainId !== "xitcoin-testnet-v2-1" || value.target !== "x/bridge"
+      if (value.chainId !== "xitcoin-testnet-pq-1" || value.target !== "x/bridge"
           || typeof value.targetIdentity !== "string" || !/^[0-9a-f]{40}$/.test(value.targetIdentity)) throw failure();
       bech32Account(value.account);
     } else throw failure();

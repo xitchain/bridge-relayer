@@ -13,7 +13,7 @@ function manifest(overrides = {}) {
     cronosRpcUrls: ["https://cronos-a.example/rpc", "https://cronos-b.example/rpc"],
     xitcoinRpcUrls: ["https://xitcoin-a.example/rpc", "https://xitcoin-b.example/rpc"],
     cronosChainId: "338",
-    xitcoinChainId: "xitcoin-testnet-v2-1",
+    xitcoinChainId: "xitcoin-testnet-pq-1",
     cronosRouteLabel: TESTNET_ROUTE_LABEL,
     cronosRouteId: TESTNET_ROUTE_ID,
     cronosAssetAddress: "0x1111111111111111111111111111111111111111",
@@ -41,7 +41,7 @@ function operations(overrides = {}) {
     },
     async inspectService() { return { active: false, enabled: false }; },
     async probeNetwork(network) { return {
-      chainId: network === "cronos" ? "338" : "xitcoin-testnet-v2-1",
+      chainId: network === "cronos" ? "338" : "xitcoin-testnet-pq-1",
       independent: true,
       catchingUp: false,
       vault: network === "cronos" ? {
@@ -80,7 +80,7 @@ test("rejects a moving release, shared identities and embedded RPC credentials",
   assert.throws(() => validatePreflightManifest(shared), /distinct|separated/);
   assert.throws(() => validatePreflightManifest(manifest({ cronosRpcUrls: ["https://user:secret@a.example", "https://b.example"] })), /credentials/);
   assert.throws(() => validatePreflightManifest(manifest({ cronosChainId: "25" })), /must be 338/);
-  assert.throws(() => validatePreflightManifest(manifest({ xitcoinChainId: "xitcoin-testnet-1" })), /must be xitcoin-testnet-v2-1/);
+  assert.throws(() => validatePreflightManifest(manifest({ xitcoinChainId: "xitcoin-testnet-1" })), /must be xitcoin-testnet-pq-1/);
   assert.throws(() => validatePreflightManifest(manifest({ cronosRouteId: "0x" + "00".repeat(32) })), /route id/);
   assert.throws(() => validatePreflightManifest(manifest({ cronosGuardianAddress: "0x3333333333333333333333333333333333333333" })), /separate/);
 });

@@ -45,10 +45,10 @@ test("builds stable route, deposit and attestation identifiers", () => {
 });
 
 test("pins the deployed Cronos testnet route and the stored Xitcoin route independently", () => {
-  assert.equal(TESTNET_ROUTE_ID, "0x21121c16b53a726056a6683f00c7eb4da5501ce8a2abc8a4677e06f1e94b5cd9");
+  assert.equal(TESTNET_ROUTE_ID, "0x1e886fc052308af260c6060c2064362760ece341f8ee0ca1f77d1b7f20dbc0e7");
   // The live Xitcoin route was initialised with the Cronos bytes32 route ID
   // (0x-prefixed lower case); it is pinned as observed, not derived.
-  assert.equal(XITCOIN_TESTNET_ROUTE_ID, "0x21121c16b53a726056a6683f00c7eb4da5501ce8a2abc8a4677e06f1e94b5cd9");
+  assert.equal(XITCOIN_TESTNET_ROUTE_ID, "0x1e886fc052308af260c6060c2064362760ece341f8ee0ca1f77d1b7f20dbc0e7");
   assert.equal(validateRouteId(XITCOIN_TESTNET_ROUTE_ID), XITCOIN_TESTNET_ROUTE_ID);
   assert.throws(() => validateRouteId(TESTNET_ROUTE_ID.toUpperCase()), /invalid route ID/);
   assert.notEqual(cronosRouteId("cronos-testnet-xitcoin-testnet"), TESTNET_ROUTE_ID);

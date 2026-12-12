@@ -4,7 +4,7 @@ Status of this release:
 
 - `xitcoin`: `disabled` remains the default and behaves as in phase one. An
   explicit, root-owned `testnet` manifest for Xitcoin chain ID
-  `xitcoin-testnet-v2-1` enables the transaction-capable submitter described in
+  `xitcoin-testnet-pq-1` enables the transaction-capable submitter described in
   [Xitcoin testnet submitter](#xitcoin-testnet-submitter). Xitcoin mainnet
   (chain ID `xitcoin`) is rejected by the manifest, the CometBFT identity check,
   the transaction builder and the ledger binding. It relies on the typed bridge
@@ -44,9 +44,9 @@ to `cronos` for the second instance.
   "mode": "disabled",
   "destination": "xitcoin",
   "releaseCommit": "RELEASE_COMMIT",
-  "routeId": "0x21121c16b53a726056a6683f00c7eb4da5501ce8a2abc8a4677e06f1e94b5cd9",
+  "routeId": "0x1e886fc052308af260c6060c2064362760ece341f8ee0ca1f77d1b7f20dbc0e7",
   "cronosChainId": 338,
-  "xitcoinChainId": "xitcoin-testnet-v2-1"
+  "xitcoinChainId": "xitcoin-testnet-pq-1"
 }
 ```
 
@@ -402,9 +402,9 @@ reviewed local tunnels. The manifest never contains a key or password.
   "mode": "testnet",
   "destination": "cronos",
   "releaseCommit": "RELEASE_COMMIT",
-  "routeId": "0x21121c16b53a726056a6683f00c7eb4da5501ce8a2abc8a4677e06f1e94b5cd9",
+  "routeId": "0x1e886fc052308af260c6060c2064362760ece341f8ee0ca1f77d1b7f20dbc0e7",
   "cronosChainId": 338,
-  "xitcoinChainId": "xitcoin-testnet-v2-1",
+  "xitcoinChainId": "xitcoin-testnet-pq-1",
   "relayStorePath": "/var/lib/xitcoin-bridge/coordinator/relay.sqlite",
   "ledgerPath": "/var/lib/xitcoin-bridge/submitter-cronos/broadcast-ledger.sqlite",
   "keystorePath": "/var/lib/xitcoin-bridge/submitter-cronos-keystore/keystore.json",
@@ -414,7 +414,7 @@ reviewed local tunnels. The manifest never contains a key or password.
     "allowLoopbackHttp": true,
     "vault": "0x1c94273C0b199b139D82da3786C9eCbE189D5919",
     "vaultCodeHash": "VAULT_RUNTIME_CODE_HASH",
-    "cronosRouteId": "0x21121c16b53a726056a6683f00c7eb4da5501ce8a2abc8a4677e06f1e94b5cd9",
+    "cronosRouteId": "0x1e886fc052308af260c6060c2064362760ece341f8ee0ca1f77d1b7f20dbc0e7",
     "signerSetVersion": "1",
     "authorizedSigners": ["SIGNER_1", "SIGNER_2", "SIGNER_3"],
     "submitter": "SUBMITTER_ACCOUNT",
@@ -764,7 +764,7 @@ origin returns identically.
 It depends on the typed bridge queries and processing records of pos-chain
 `xitcoin-security-hardening-v2` (pos-chain #102 and #104, see
 [bridge-architecture.md#queries](https://github.com/xitcoin-xtc/pos-chain/blob/main/docs/bridge-architecture.md#queries)).
-That upgrade is not deployed on `xitcoin-testnet-v2-1` yet.
+That upgrade is not deployed on `xitcoin-testnet-pq-1` yet.
 
 ### Manifest
 
@@ -784,9 +784,9 @@ password.
   "mode": "testnet",
   "destination": "xitcoin",
   "releaseCommit": "RELEASE_COMMIT",
-  "routeId": "0x21121c16b53a726056a6683f00c7eb4da5501ce8a2abc8a4677e06f1e94b5cd9",
+  "routeId": "0x1e886fc052308af260c6060c2064362760ece341f8ee0ca1f77d1b7f20dbc0e7",
   "cronosChainId": 338,
-  "xitcoinChainId": "xitcoin-testnet-v2-1",
+  "xitcoinChainId": "xitcoin-testnet-pq-1",
   "relayStorePath": "/var/lib/xitcoin-bridge/coordinator/relay.sqlite",
   "ledgerPath": "/var/lib/xitcoin-bridge/submitter-xitcoin/broadcast-ledger.sqlite",
   "keystorePath": "/var/lib/xitcoin-bridge/submitter-xitcoin-keystore/keystore.json",
@@ -798,7 +798,7 @@ password.
       { "rpcUrl": "http://127.0.0.1:26677", "restUrl": "http://127.0.0.1:1337" }
     ],
     "allowLoopbackHttp": true,
-    "chainSchemaCommit": "cfe743d4f39d4f9e77ba4f0257ea3e3f21800dff",
+    "chainSchemaCommit": "611914b87a2b179073bd930671b7ac98ae6d2f73",
     "signerSetVersion": "1",
     "authorizedSigners": ["SIGNER_1", "SIGNER_2", "SIGNER_3"],
     "submitter": "SUBMITTER_XTC_ACCOUNT",
@@ -819,7 +819,7 @@ password.
     "rpcUrls": ["http://127.0.0.1:18545", "http://127.0.0.1:18546", "http://127.0.0.1:18547"],
     "allowLoopbackHttp": true,
     "vault": "0x1c94273C0b199b139D82da3786C9eCbE189D5919",
-    "cronosRouteId": "0x21121c16b53a726056a6683f00c7eb4da5501ce8a2abc8a4677e06f1e94b5cd9",
+    "cronosRouteId": "0x1e886fc052308af260c6060c2064362760ece341f8ee0ca1f77d1b7f20dbc0e7",
     "confirmations": 12
   }
 }
@@ -846,7 +846,7 @@ offline and reports `mode: "testnet"`, `ready: false`, `submissions: 0`.
 ### Startup and process model
 
 `start` loads the manifest and release, then refuses unless every Xitcoin
-origin reports chain ID `xitcoin-testnet-v2-1` (`xitcoin` stops with
+origin reports chain ID `xitcoin-testnet-pq-1` (`xitcoin` stops with
 `xitcoin_mainnet_rejected`) and is not catching up, and every Cronos origin
 reports chain ID `338`. The key is loaded only through the secure keystore
 adapter (service-owned `keystorePath`, mode `0600`, password from the systemd
@@ -895,7 +895,7 @@ plus the maximum expected downtime.
 
 ### Checks before signing (nothing is claimed if any fails)
 
-- every origin reports chain ID `xitcoin-testnet-v2-1` and is not catching up;
+- every origin reports chain ID `xitcoin-testnet-pq-1` and is not catching up;
 - the persisted approval request is exactly what the coordinator derives from
   the stored finalized Cronos deposit, route ID, vault and chain IDs, and the
   stored approvals form a recovered, authorized, strictly ordered 2-of-3
@@ -943,7 +943,7 @@ approvals), no memo, timeout, extension option or unordered flag; one signer
 info with the `/cosmos.evm.crypto.v1.ethsecp256k1.PubKey` compressed key,
 `SIGN_MODE_DIRECT` and the account sequence; one `axtc` fee coin without payer
 or granter. The signature is exactly 64 bytes, the low-S `R || S` of
-Keccak-256 of the `SignDoc` (body, auth info, chain ID `xitcoin-testnet-v2-1`,
+Keccak-256 of the `SignDoc` (body, auth info, chain ID `xitcoin-testnet-pq-1`,
 account number), without a recovery byte: from pos-chain
 `xitcoin-security-hardening-v2` (pos-chain #108) the chain accepts only this
 encoding for `SIGN_MODE_DIRECT` and rejects a 65-byte `R || S || V` with code
@@ -1116,7 +1116,7 @@ ignored.
 `test/xitcoin-submitter-chain.test.js` runs the complete flow against a real
 single-validator `xitcoind` built from the pinned pos-chain commit (with the v2
 upgrade code: typed queries and records from genesis), started on loopback
-ports with chain ID `xitcoin-testnet-v2-1`, peer exchange off and no seeds,
+ports with chain ID `xitcoin-testnet-pq-1`, peer exchange off and no seeds,
 and a bridge route initialised in genesis with the stored route ID and
 synthetic signer keys. Deposits are made on a local anvil chain to the
 vendored reviewed vault, and approvals come from the coordinator's
@@ -1255,15 +1255,15 @@ Find any such transaction that was signed but never sent:
    (the new file is created exclusively; the old one stays archived). The new
    ledger takes its first sequence from verified chain state.
 
-On `xitcoin-testnet-v2-1` no Xitcoin submitter has run: it needs the typed
+On `xitcoin-testnet-pq-1` no Xitcoin submitter has run: it needs the typed
 bridge queries of the same upgrade. So no 65-byte ledger row is expected
 outside staging rehearsals with an earlier binary. Rehearse the steps there.
 
 ### Deployment requirements (not performed by this repository)
 
-- Deploy `xitcoin-security-hardening-v2` on `xitcoin-testnet-v2-1` first and
+- Deploy `xitcoin-security-hardening-v2` on `xitcoin-testnet-pq-1` first and
   confirm on independent nodes that the typed queries answer, that the route
-  ID is `0x21121c16…5cd9` and that `signer_set_version` is `1`. Confirm that
+  ID is `0x1e886fc0…c0e7` and that `signer_set_version` is `1`. Confirm that
   the testnet binary's bridge and SDK encodings match `chainSchemaCommit`
   (`scripts/check-chain-fixtures.sh` against the deployed source).
 - Provision a dedicated submitter account funded with test XTC only and used by

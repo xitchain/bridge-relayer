@@ -5,7 +5,7 @@ import { buildApprovalOnlyCoordinator, validateCoordinatorConfig, verifyCoordina
 import { XITCOIN_TESTNET_ROUTE_ID } from "../src/protocol.js";
 
 const addresses = ["0x1111111111111111111111111111111111111111", "0x2222222222222222222222222222222222222222", "0x3333333333333333333333333333333333333333"];
-function manifest(overrides = {}) { return { version: 1, mode: "approval_only", releaseCommit: "a".repeat(40), statePath: "/var/lib/xitcoin-bridge/coordinator/relay.sqlite", cycleIntervalMs: 5000, approvalWindowSeconds: 300, maximumApprovals: 10, startHeights: { cronos: 1, xitcoin: 1 }, policy: { routeId: XITCOIN_TESTNET_ROUTE_ID, cronosRouteId: TESTNET_ROUTE_ID, cronosChainId: 338, cronosVault: "0x4444444444444444444444444444444444444444", signerSetVersion: 1, maximumAmount: "1000000000000000000000" }, authorizedSigners: addresses, signers: [1,2,3].map((index) => ({ identity: `signer-${index}`, url: `http://127.0.0.1:${43100 + index}/v1/approve` })), cronos: { rpcUrls: ["https://one.example", "https://two.example"], confirmations: 64, maxBatch: 100 }, xitcoin: { rpcUrls: ["http://127.0.0.1:41657", "https://rpc.example"], restUrls: ["http://127.0.0.1:41317", "https://rest.example"], chainId: "xitcoin-testnet-v2-1", safetyLag: 1, maxBatch: 100, allowLoopbackHttp: true }, ...overrides }; }
+function manifest(overrides = {}) { return { version: 1, mode: "approval_only", releaseCommit: "a".repeat(40), statePath: "/var/lib/xitcoin-bridge/coordinator/relay.sqlite", cycleIntervalMs: 5000, approvalWindowSeconds: 300, maximumApprovals: 10, startHeights: { cronos: 1, xitcoin: 1 }, policy: { routeId: XITCOIN_TESTNET_ROUTE_ID, cronosRouteId: TESTNET_ROUTE_ID, cronosChainId: 338, cronosVault: "0x4444444444444444444444444444444444444444", signerSetVersion: 1, maximumAmount: "1000000000000000000000" }, authorizedSigners: addresses, signers: [1,2,3].map((index) => ({ identity: `signer-${index}`, url: `http://127.0.0.1:${43100 + index}/v1/approve` })), cronos: { rpcUrls: ["https://one.example", "https://two.example"], confirmations: 64, maxBatch: 100 }, xitcoin: { rpcUrls: ["http://127.0.0.1:41657", "https://rpc.example"], restUrls: ["http://127.0.0.1:41317", "https://rest.example"], chainId: "xitcoin-testnet-pq-1", safetyLag: 1, maxBatch: 100, allowLoopbackHttp: true }, ...overrides }; }
 
 test("accepts only a pinned approval-only coordinator manifest", () => {
   const config = validateCoordinatorConfig(manifest());
@@ -103,7 +103,7 @@ test("the coordinator refuses to start unless the signers apply its amount ceili
   const token = `Bearer ${"t".repeat(40)}`;
   const servers = [];
   const clientFor = async (maximumAmount, maximumDeadlineSeconds = 900) => {
-    const policy = createSignerPolicy({ routeIds: [XITCOIN_TESTNET_ROUTE_ID], cronosChainIds: [338], xitcoinChainIds: ["xitcoin-testnet-v2-1"],
+    const policy = createSignerPolicy({ routeIds: [XITCOIN_TESTNET_ROUTE_ID], cronosChainIds: [338], xitcoinChainIds: ["xitcoin-testnet-pq-1"],
       cronosVaults: ["0x4444444444444444444444444444444444444444"], maximumAmount, maximumDeadlineSeconds });
     const handler = createSignerHttpHandler({ service: { policy, async approve() { throw new Error("unused"); } },
       authorize: async (request) => request.headers.authorization === token, log: () => {} });

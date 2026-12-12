@@ -1,5 +1,5 @@
 // Full Xitcoin submitter flow against a local xitcoind (chain ID
-// xitcoin-testnet-v2-1) built from the pinned pos-chain commit, with the
+// xitcoin-testnet-pq-1) built from the pinned pos-chain commit, with the
 // bridge route initialised in genesis with synthetic signer keys, and a Cronos
 // source on a local anvil chain with the vendored reviewed vault. Approvals
 // come from three isolated signer services that verify each deposit on the

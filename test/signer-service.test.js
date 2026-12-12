@@ -32,7 +32,7 @@ test("authorizes only the pinned route, chain, vault, amount and deadline", () =
   assert.throws(() => authorizeSignerRequest({ request: outbound({ vault: "0x3333333333333333333333333333333333333333" }), policy: policy(), nowUnix: 1_900_000_000 }), /vault/);
   assert.throws(() => authorizeSignerRequest({ request: outbound({ routeId: "other-route" }), policy: policy(), nowUnix: 1_900_000_000 }), /route/);
   assert.throws(() => authorizeSignerRequest({ request: inbound({ deadlineUnix: 1_900_001_000 }), policy: policy(), nowUnix: 1_900_000_000 }), /deadline/);
-  assert.throws(() => authorizeSignerRequest({ request: inbound({ destinationChainId: "xitcoin-testnet-v2-1" }), policy: policy(), nowUnix: 1_900_000_000 }), /destination chain/);
+  assert.throws(() => authorizeSignerRequest({ request: inbound({ destinationChainId: "xitcoin-testnet-pq-1" }), policy: policy(), nowUnix: 1_900_000_000 }), /destination chain/);
   assert.throws(() => createSignerPolicy({ routeIds: ["cronos-xitcoin-xtc-v1"], cronosVaults: [VAULT], maximumAmount: "1" }), /Xitcoin chain IDs/);
 });
 

@@ -36,7 +36,7 @@ unhex=lambda s:bytes.fromhex(s[2:])
 plan=v['plan'];doc=decode('SignDoc',unhex(plan['signDocHex']));raw=decode('Raw',unhex(v['result']['signedHex']))
 assert doc.body_bytes==raw.body_bytes==unhex(plan['bodyHex'])
 assert doc.auth_info_bytes==raw.auth_info_bytes==unhex(plan['authInfoHex'])
-assert doc.chain_id=='xitcoin-testnet-v2-1' and doc.account_number==0
+assert doc.chain_id=='xitcoin-testnet-pq-1' and doc.account_number==0
 body=decode('Body',raw.body_bytes);auth=decode('Auth',raw.auth_info_bytes)
 assert len(body.messages)==1 and body.messages[0].type_url=='/cosmos.evm.bridge.v1.MsgSubmitAttestation'
 assert len(auth.signer_infos)==1

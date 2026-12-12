@@ -13,7 +13,7 @@ import { SigningKey, computeAddress, concat, getBytes, keccak256, toUtf8Bytes } 
 import { evmAddressToBech32 } from "../../src/address.js";
 import { XITCOIN_TESTNET_ROUTE_ID } from "../../src/protocol.js";
 
-export const CHAIN_ID = "xitcoin-testnet-v2-1";
+export const CHAIN_ID = "xitcoin-testnet-pq-1";
 export const ROUTE_ID = XITCOIN_TESTNET_ROUTE_ID;
 export const DENOM = "axtc";
 
@@ -88,6 +88,9 @@ export async function startXitcoinNode({ binary, signers, guardian, accounts = [
   let genesis = JSON.parse(readFileSync(genesisPath, "utf8"));
   const app = genesis.app_state;
   app.staking.params.bond_denom = DENOM;
+  // pos-chain 611914b (SDK v0.55): the consensus key rotation fee is paid in
+  // the bond denom, 100 XTC as on the network (evmd.KeyRotationFeeXTC).
+  app.staking.params.key_rotation_fee = { denom: DENOM, amount: (100n * 10n ** 18n).toString() };
   app.gov.params.min_deposit = [{ denom: DENOM, amount: "10000000" }];
   app.gov.params.expedited_min_deposit = [{ denom: DENOM, amount: "50000000" }];
   app.evm.params.evm_denom = DENOM;

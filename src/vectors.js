@@ -14,7 +14,7 @@ const vector = {
 };
 
 const attestation = {
-  destinationChainId: "xitcoin-testnet-v2-1",
+  destinationChainId: "xitcoin-testnet-pq-1",
   routeId: route,
   direction: "cronos_to_xitcoin",
   sourceChainId: String(cronosChainId),

@@ -106,7 +106,7 @@ export function validateSignerConfig(input) {
       allowLoopbackHttp: xitcoin.allowLoopbackHttp === true,
     },
   };
-  if (normalized.xitcoin.chainId !== "xitcoin-testnet-v2-1") throw new Error("Xitcoin Testnet chain ID is not canonical");
+  if (normalized.xitcoin.chainId !== "xitcoin-testnet-pq-1") throw new Error("Xitcoin Testnet chain ID is not canonical");
   if (normalized.xitcoin.restUrls.length !== normalized.xitcoin.rpcUrls.length || normalized.xitcoin.rpcUrls.length > 4) {
     throw new Error("Xitcoin REST URLs must pair with the RPC URLs (two to four origins)");
   }

@@ -32,7 +32,7 @@ export function prepareXitcoinAttestation(input) {
     const value = destinationSnapshot(input);
     exactFields(value, ["chainId", "request", "approvals", "authorizedSigners", "submitter", "nowUnix"]);
     const { request, approvals, authorizedSigners, submitter, nowUnix } = value;
-    if (value.chainId !== "xitcoin-testnet-v2-1" || request.direction !== DIRECTION_INBOUND) throw new Error();
+    if (value.chainId !== "xitcoin-testnet-pq-1" || request.direction !== DIRECTION_INBOUND) throw new Error();
     const p = request.payload;
     exactFields(p, ["destinationChainId", "routeId", "sourceChainId", "sourceRef", "nonce", "destination", "amount", "deadlineUnix", ...(Object.hasOwn(p, "sourceEvidence") ? ["sourceEvidence"] : [])]);
     if (Object.hasOwn(p, "sourceEvidence")) validateSourceEvidence(p.sourceEvidence);

@@ -52,7 +52,7 @@ test("maps an exact Cronos event to one canonical inbound approval request", () 
     payload: { depositId, nonce: "7", destination: "xtc1zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg32rdvg9", amount: "10" } });
   const transfer = store.transition("cronos", depositId.slice(2), "finalized");
   const request = buildTransferApprovalRequest({ transfer, routeId: XITCOIN_TESTNET_ROUTE_ID,
-    cronosRouteId: routeBytes, cronosChainId: 338, cronosVault: vault, xitcoinChainId: "xitcoin-testnet-v2-1", deadlineUnix: 2_000_000_000 });
+    cronosRouteId: routeBytes, cronosChainId: 338, cronosVault: vault, xitcoinChainId: "xitcoin-testnet-pq-1", deadlineUnix: 2_000_000_000 });
   assert.equal(request.direction, "cronos_to_xitcoin");
   assert.equal(request.payload.routeId, XITCOIN_TESTNET_ROUTE_ID);
   assert.equal(request.payload.sourceRef, depositId);
@@ -68,7 +68,7 @@ test("maps an exact Xitcoin event to one canonical outbound approval request", (
     payload: { requestId, destination: "0x2222222222222222222222222222222222222222", amount: "20", nonce: "8" } });
   const transfer = store.transition("xitcoin", requestId, "finalized");
   const request = buildTransferApprovalRequest({ transfer, routeId: XITCOIN_TESTNET_ROUTE_ID,
-    cronosRouteId: routeBytes, cronosChainId: 338, cronosVault: vault, xitcoinChainId: "xitcoin-testnet-v2-1", signerSetVersion: 1, deadlineUnix: 2_000_000_000 });
+    cronosRouteId: routeBytes, cronosChainId: 338, cronosVault: vault, xitcoinChainId: "xitcoin-testnet-pq-1", signerSetVersion: 1, deadlineUnix: 2_000_000_000 });
   assert.equal(request.direction, "xitcoin_to_cronos");
   assert.equal(request.payload.sourceBurnId, requestId);
   assert.equal(request.payload.chainId, 338);
@@ -83,7 +83,7 @@ test("refuses ambiguous or mismatched stored source evidence", () => {
     blockHeight: 10, blockHash, payload: { depositId, nonce: "1", destination: "xtc1zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg32rdvg9", amount: "1" } });
   const transfer = store.transition("cronos", depositId, "finalized");
   assert.throws(() => buildTransferApprovalRequest({ transfer, routeId: XITCOIN_TESTNET_ROUTE_ID,
-    cronosRouteId: routeBytes, cronosChainId: 338, cronosVault: vault, xitcoinChainId: "xitcoin-testnet-v2-1", deadlineUnix: 2_000_000_000 }), /bytes32/);
+    cronosRouteId: routeBytes, cronosChainId: 338, cronosVault: vault, xitcoinChainId: "xitcoin-testnet-pq-1", deadlineUnix: 2_000_000_000 }), /bytes32/);
   store.close();
 });
 
@@ -181,7 +181,7 @@ test("approval-only cycle scans both chains and stops after a two-of-three quoru
   });
   const result = await runApprovalOnlyCycle({ store, cronosWatcher, xitcoinWatcher, clients,
     authorizedSigners: addresses, routeId: XITCOIN_TESTNET_ROUTE_ID, cronosRouteId: routeBytes,
-    cronosChainId: 338, cronosVault: vault, xitcoinChainId: "xitcoin-testnet-v2-1", maximumAmount: "1000", nowUnix: 1_900_000_000, startHeights: { cronos: 10, xitcoin: 1 } });
+    cronosChainId: 338, cronosVault: vault, xitcoinChainId: "xitcoin-testnet-pq-1", maximumAmount: "1000", nowUnix: 1_900_000_000, startHeights: { cronos: 10, xitcoin: 1 } });
   assert.equal(result.mode, "approval_only");
   assert.equal(result.approved, 1);
   assert.equal(result.submissions, 0);
@@ -207,7 +207,7 @@ test("approval-only cycle persists the request and fails closed without quorum",
   const report = await runApprovalOnlyCycle({ store,
     cronosWatcher: watcher({ async latestFinalizedHeight() { return 0; } }), xitcoinWatcher, clients: [],
     authorizedSigners: addresses, routeId: XITCOIN_TESTNET_ROUTE_ID, cronosRouteId: routeBytes,
-    cronosChainId: 338, cronosVault: vault, xitcoinChainId: "xitcoin-testnet-v2-1", maximumAmount: "1000", nowUnix: 1_900_000_000, startHeights: { cronos: 1, xitcoin: 11 } });
+    cronosChainId: 338, cronosVault: vault, xitcoinChainId: "xitcoin-testnet-pq-1", maximumAmount: "1000", nowUnix: 1_900_000_000, startHeights: { cronos: 1, xitcoin: 11 } });
   assert.deepEqual(report.refused, []);
   assert.deepEqual(report.deferred.map((item) => [item.sourceRef, item.code, item.attempts, item.retryAt]),
     [[requestId, "approval_failed", 1, 1_900_000_015]]);
@@ -246,7 +246,7 @@ test("an expired persisted approval request is re-issued for the same source dep
   };
   const cycle = (nowUnix, options = {}) => runApprovalOnlyCycle({ store, cronosWatcher, xitcoinWatcher, clients,
     authorizedSigners: addresses, routeId: XITCOIN_TESTNET_ROUTE_ID, cronosRouteId: routeBytes,
-    cronosChainId: 338, cronosVault: vault, xitcoinChainId: "xitcoin-testnet-v2-1", approvalWindowSeconds: 300, maximumAmount: "1000",
+    cronosChainId: 338, cronosVault: vault, xitcoinChainId: "xitcoin-testnet-pq-1", approvalWindowSeconds: 300, maximumAmount: "1000",
     nowUnix, startHeights: { cronos: 10, xitcoin: 1 }, verifyRetired, ...options });
   const deferredCode = (report) => report.deferred.map((item) => item.code);
 
@@ -321,7 +321,7 @@ test("a given-up approval whose replay key the destination shows used is routed 
   const { sourceChain, sourceRef, request } = approvedTransfer(store, "cronos", 1, { deadlineUnix: 1_900_000_030 });
   const build = (transfer, deadlineUnix) => buildTransferApprovalRequest({ transfer: { ...transfer, state: "finalized" },
     routeId: XITCOIN_TESTNET_ROUTE_ID, cronosRouteId: TESTNET_ROUTE_ID, cronosChainId: 338, cronosVault: "0x1c94273C0b199b139D82da3786C9eCbE189D5919",
-    xitcoinChainId: "xitcoin-testnet-v2-1", signerSetVersion: 1, deadlineUnix });
+    xitcoinChainId: "xitcoin-testnet-pq-1", signerSetVersion: 1, deadlineUnix });
   const checks = [];
   const verifyRetired = async (input) => { checks.push(input); throw new RetirementUnproven("transfer_processed"); };
   const cycle = () => returnExpiredApprovals({ store, build, nowUnix: 1_900_000_500, windowSeconds: 600, verifyRetired });
@@ -348,7 +348,7 @@ function poisonFixture({ burnDestination = vault, burnAmount = "1", depositAmoun
   const keys = Array.from({ length: 3 }, () => new SigningKey(randomBytes(32)));
   const addresses = keys.map((key) => computeAddress(key.publicKey));
   const policy = signerPolicy ?? createSignerPolicy({ routeIds: [XITCOIN_TESTNET_ROUTE_ID], cronosChainIds: [338],
-    xitcoinChainIds: ["xitcoin-testnet-v2-1"], cronosVaults: [vault], maximumAmount: "1000" });
+    xitcoinChainIds: ["xitcoin-testnet-pq-1"], cronosVaults: [vault], maximumAmount: "1000" });
   const asked = [];
   const clients = keys.map((key, index) => ({ identity: `signer-${index + 1}`, async approve(request) {
     asked.push(request.digest);
@@ -367,7 +367,7 @@ function poisonFixture({ burnDestination = vault, burnAmount = "1", depositAmoun
       payload: { depositId, nonce: "1", destination: "xtc1zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg32rdvg9", amount: depositAmount } }] : []; } });
   const cycle = () => runApprovalOnlyCycle({ store, cronosWatcher, xitcoinWatcher, clients, authorizedSigners: addresses,
     routeId: XITCOIN_TESTNET_ROUTE_ID, cronosRouteId: routeBytes, cronosChainId: 338, cronosVault: vault,
-    xitcoinChainId: "xitcoin-testnet-v2-1", maximumAmount: "1000", approvalWindowSeconds: 300, nowUnix: clock.now,
+    xitcoinChainId: "xitcoin-testnet-pq-1", maximumAmount: "1000", approvalWindowSeconds: 300, nowUnix: clock.now,
     startHeights: { cronos: 1, xitcoin: 1 }, verifyRetired: async () => ({ retired: true }) });
   return { store, clock, cycle, asked, burnId, depositRef: depositId.slice(2) };
 }
@@ -413,7 +413,7 @@ test("signer refusals are permanent only when no quorum is possible; anything el
   // Signers stricter than the coordinator (a lower ceiling): every signer
   // refuses under a permanent rule, so the transfer fails.
   const strict = createSignerPolicy({ routeIds: [XITCOIN_TESTNET_ROUTE_ID], cronosChainIds: [338],
-    xitcoinChainIds: ["xitcoin-testnet-v2-1"], cronosVaults: [vault], maximumAmount: "5" });
+    xitcoinChainIds: ["xitcoin-testnet-pq-1"], cronosVaults: [vault], maximumAmount: "5" });
   const refused = poisonFixture({ burnDestination: "0x2222222222222222222222222222222222222222", burnAmount: "9", signerPolicy: strict });
   const report = await refused.cycle();
   assert.deepEqual(report.refused.map((item) => item.code), ["amount_out_of_policy"]);
@@ -440,7 +440,7 @@ test("signer refusals are permanent only when no quorum is possible; anything el
     async canonicalBlock(height) { return { height, hash: blockHash }; } });
   const cycle = (nowUnix) => runApprovalOnlyCycle({ store, cronosWatcher: watcher({ async latestFinalizedHeight() { return 0; } }),
     xitcoinWatcher, clients, authorizedSigners: addresses, routeId: XITCOIN_TESTNET_ROUTE_ID, cronosRouteId: routeBytes,
-    cronosChainId: 338, cronosVault: vault, xitcoinChainId: "xitcoin-testnet-v2-1", maximumAmount: "1000", nowUnix,
+    cronosChainId: 338, cronosVault: vault, xitcoinChainId: "xitcoin-testnet-pq-1", maximumAmount: "1000", nowUnix,
     startHeights: { cronos: 1, xitcoin: 5 } });
   const one = await cycle(1_900_000_000);
   assert.equal(one.approved, 1);
@@ -539,7 +539,7 @@ test("one re-issue that fails is reported and never stops the other re-issues", 
     if (transfer.source_ref === bad.sourceRef.toLowerCase()) throw new Error("corrupt row");
     return buildTransferApprovalRequest({ transfer: { ...transfer, state: "finalized" },
       routeId: XITCOIN_TESTNET_ROUTE_ID, cronosRouteId: TESTNET_ROUTE_ID, cronosChainId: 338, cronosVault: "0x1c94273C0b199b139D82da3786C9eCbE189D5919",
-      xitcoinChainId: "xitcoin-testnet-v2-1", signerSetVersion: 1, deadlineUnix });
+      xitcoinChainId: "xitcoin-testnet-pq-1", signerSetVersion: 1, deadlineUnix });
   };
   const result = await returnExpiredApprovals({ store, build, nowUnix: 1_900_000_500, windowSeconds: 600,
     verifyRetired: async () => ({ retired: true }) });
@@ -554,12 +554,12 @@ test("one re-issue that fails is reported and never stops the other re-issues", 
   const changed = (transfer, deadlineUnix) => buildTransferApprovalRequest({
     transfer: { ...transfer, state: "finalized", payload: JSON.stringify({ ...JSON.parse(transfer.payload), amount: "11" }) },
     routeId: XITCOIN_TESTNET_ROUTE_ID, cronosRouteId: TESTNET_ROUTE_ID, cronosChainId: 338, cronosVault: "0x1c94273C0b199b139D82da3786C9eCbE189D5919",
-    xitcoinChainId: "xitcoin-testnet-v2-1", signerSetVersion: 1, deadlineUnix });
+    xitcoinChainId: "xitcoin-testnet-pq-1", signerSetVersion: 1, deadlineUnix });
   const mismatch = await returnExpiredApprovals({ store, build: changed, nowUnix: 1_900_000_500, windowSeconds: 600, verifyRetired: async () => ({ retired: true }) });
   assert.ok(mismatch.failed.some((item) => item.sourceRef === third.sourceRef.toLowerCase() && item.code === "reissue_source_mismatch"));
   const leaky = await returnExpiredApprovals({ store, build: (transfer, deadlineUnix) => buildTransferApprovalRequest({ transfer: { ...transfer, state: "finalized" },
     routeId: XITCOIN_TESTNET_ROUTE_ID, cronosRouteId: TESTNET_ROUTE_ID, cronosChainId: 338, cronosVault: "0x1c94273C0b199b139D82da3786C9eCbE189D5919",
-    xitcoinChainId: "xitcoin-testnet-v2-1", signerSetVersion: 1, deadlineUnix }),
+    xitcoinChainId: "xitcoin-testnet-pq-1", signerSetVersion: 1, deadlineUnix }),
     nowUnix: 1_900_000_500, windowSeconds: 600, verifyRetired: async () => { throw new Error("https://user:secret@rpc.example failed"); } });
   assert.deepEqual(leaky.failed.map((item) => item.code), ["reissue_retirement_failed", "reissue_retirement_failed"]);
   assert.doesNotMatch(JSON.stringify(leaky), /secret/);

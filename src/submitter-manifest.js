@@ -38,7 +38,7 @@ export function validateSubmitterManifest(input) {
   if (!["xitcoin", "cronos"].includes(input.destination)) throw new Error("destination is not canonical");
   if (typeof input.releaseCommit !== "string" || !/^[0-9a-f]{40}$/.test(input.releaseCommit)) throw new Error("release must be an immutable Git commit");
   if (input.routeId !== XITCOIN_TESTNET_ROUTE_ID || input.cronosChainId !== 338
-      || input.xitcoinChainId !== "xitcoin-testnet-v2-1") throw new Error("only the canonical testnet route is supported");
+      || input.xitcoinChainId !== "xitcoin-testnet-pq-1") throw new Error("only the canonical testnet route is supported");
   return Object.freeze(Object.fromEntries(FIELDS.map((key) => [key, input[key]])));
 }
 
@@ -82,7 +82,7 @@ export function validateCronosTestnetManifest(input) {
   if (value.destination !== "cronos") throw new Error("only the Cronos destination supports testnet submission");
   if (typeof value.releaseCommit !== "string" || !/^[0-9a-f]{40}$/.test(value.releaseCommit)) throw new Error("release must be an immutable Git commit");
   if (value.routeId !== XITCOIN_TESTNET_ROUTE_ID || value.cronosChainId !== 338
-      || value.xitcoinChainId !== "xitcoin-testnet-v2-1") throw new Error("only the canonical testnet route is supported");
+      || value.xitcoinChainId !== "xitcoin-testnet-pq-1") throw new Error("only the canonical testnet route is supported");
   const paths = [value.relayStorePath, value.ledgerPath, value.keystorePath].map((path) => absolute(path));
   if (new Set(paths).size !== 3) throw new Error("submitter manifest paths must be distinct");
   const cronos = exact(value.cronos, CRONOS_FIELDS);
@@ -149,7 +149,7 @@ function xitcoinOrigins(value, allowLoopbackHttp) {
   return Object.freeze(origins.map((origin) => Object.freeze({ rpcUrl: origin.rpcUrl, restUrl: origin.restUrl })));
 }
 
-// Explicit Xitcoin testnet submission mode (chain ID xitcoin-testnet-v2-1;
+// Explicit Xitcoin testnet submission mode (chain ID xitcoin-testnet-pq-1;
 // mainnet `xitcoin` is rejected in this release). Every value that binds a
 // transaction is pinned here, in a root-owned file; nothing is discovered or
 // defaulted, and no key, password or credential is accepted.

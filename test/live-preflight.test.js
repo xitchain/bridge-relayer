@@ -5,7 +5,7 @@ import { VAULT_ABI, createHostInspectors, createLiveNetworkProbe } from "../src/
 
 const manifest = Object.freeze({
   cronosChainId: "338",
-  xitcoinChainId: "xitcoin-testnet-v2-1",
+  xitcoinChainId: "xitcoin-testnet-pq-1",
   cronosRpcUrls: ["https://cronos-a.invalid", "https://cronos-b.invalid"],
   xitcoinRpcUrls: ["https://xitcoin-a.invalid", "https://xitcoin-b.invalid"],
   cronosVaultAddress: "0x1c94273C0b199b139D82da3786C9eCbE189D5919",
@@ -90,7 +90,7 @@ test("live network probe checks both Xitcoin RPC clients", async () => {
   const probe = createLiveNetworkProbe(manifest, {
     xitcoinClientFactory: (url) => ({ status: async () => {
       seen.push(url);
-      return { chainId: "xitcoin-testnet-v2-1", height: 100 };
+      return { chainId: "xitcoin-testnet-pq-1", height: 100 };
     } }),
   });
   const result = await probe("xitcoin");
@@ -104,7 +104,7 @@ test("live network probe forwards the explicit loopback-only transport policy", 
   const probe = createLiveNetworkProbe(configured, {
     xitcoinClientFactory: (url) => {
       options.push(url);
-      return { status: async () => ({ chainId: "xitcoin-testnet-v2-1", height: 100 }) };
+      return { status: async () => ({ chainId: "xitcoin-testnet-pq-1", height: 100 }) };
     },
   });
   await probe("xitcoin");

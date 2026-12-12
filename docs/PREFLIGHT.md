@@ -14,7 +14,7 @@ authorization to activate the bridge.
   by that role with mode `0700` or stricter.
 - Confirm every bridge service is both inactive and disabled.
 - Verify Cronos EVM Testnet chain ID `338` and the canonical Xitcoin Testnet
-  Chain ID `xitcoin-testnet-v2-1` through independent healthy RPC origins.
+  Chain ID `xitcoin-testnet-pq-1` through independent healthy RPC origins.
   Cronos mainnet chain ID `25` must fail this testnet preflight.
 - Bind the manifest to the deployed Cronos test token and vault, the canonical
   route label and derived route ID, the exact ordered signer set, the separate

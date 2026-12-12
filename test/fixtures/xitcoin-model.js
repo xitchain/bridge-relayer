@@ -18,7 +18,7 @@ export function recordFor(request, approvals, { txHash, height, overrides = {} }
   return { attestation_id: attestationId({ ...p, direction: request.direction }), route_id: p.routeId, direction: request.direction,
     source_chain_id: p.sourceChainId, source_ref: p.sourceRef.slice(2), nonce: p.nonce, recipient: p.destination, amount: p.amount,
     deadline_unix: String(p.deadlineUnix), signer_set_version: "1", approvers: approvals.map((approval) => approval.signer),
-    destination_chain_id: "xitcoin-testnet-v2-1", payload_hash: attestationPayloadHash({ ...p, direction: request.direction }), signing_digest: request.digest,
+    destination_chain_id: "xitcoin-testnet-pq-1", payload_hash: attestationPayloadHash({ ...p, direction: request.direction }), signing_digest: request.digest,
     height: String(height), tx_hash: upper(txHash), ...overrides };
 }
 
@@ -27,7 +27,7 @@ export function recordFor(request, approvals, { txHash, height, overrides = {} }
 export function xitcoinModel({ origins = 2 } = {}) {
   const now = Math.floor(Date.now() / 1000);
   const state = {
-    height: 100, time: now, chainId: "xitcoin-testnet-v2-1",
+    height: 100, time: now, chainId: "xitcoin-testnet-pq-1",
     route: { route_id: XITCOIN_TESTNET_ROUTE_ID, source_chain_id: "338", bridge_signers: [...signers], guardian: computeAddress(keys[3].publicKey),
       max_transfer_amount: (10n ** 22n).toString(), daily_limit: (10n ** 23n).toString(), max_outstanding_amount: (10n ** 24n).toString(),
       enabled: true, paused: false, signer_set_version: "1", control_nonce: "0", outbound_nonce: "0" },

@@ -115,7 +115,7 @@ export function rewriteResult(text, transform) {
 }
 
 // Minimal CometBFT surface used by XitcoinFinalizedWatcher for one finalized burn.
-export async function startCometBft(burns, { chainId = "xitcoin-testnet-v2-1", latest = 100 } = {}) {
+export async function startCometBft(burns, { chainId = "xitcoin-testnet-pq-1", latest = 100 } = {}) {
   const block = (height) => burns.filter((burn) => burn.height === height);
   const event = (burn) => ({ type: "bridge_outbound_burned", attributes: [
     ["request_id", burn.requestId], ["route_id", XITCOIN_TESTNET_ROUTE_ID], ["sender", "xtc1sender"],

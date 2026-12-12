@@ -23,7 +23,7 @@ import { XITCOIN_TESTNET_CHAIN_ID, accountOfPublicKey, assembleSimulationTx, ass
   decodeXitcoinTransaction, encodeSubmitAttestation, sameSignedContent, signedContent, verifyXitcoinSignature } from "./xitcoin-transaction.js";
 import { nodeFetch } from "./node-fetch.js";
 
-// Xitcoin testnet (xitcoin-testnet-v2-1) destination adapter for the durable
+// Xitcoin testnet (xitcoin-testnet-pq-1) destination adapter for the durable
 // engine: one signed Cosmos transaction carrying MsgSubmitAttestation per
 // Cronos deposit. Every decision comes from bounded reads of independent
 // origins; route identity, replay state (the typed attestation query) and
