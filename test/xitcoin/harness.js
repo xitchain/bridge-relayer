@@ -88,6 +88,9 @@ export async function startXitcoinNode({ binary, signers, guardian, accounts = [
   let genesis = JSON.parse(readFileSync(genesisPath, "utf8"));
   const app = genesis.app_state;
   app.staking.params.bond_denom = DENOM;
+  // pos-chain 611914b (SDK v0.55): the consensus key rotation fee is paid in
+  // the bond denom, 100 XTC as on the network (evmd.KeyRotationFeeXTC).
+  app.staking.params.key_rotation_fee = { denom: DENOM, amount: (100n * 10n ** 18n).toString() };
   app.gov.params.min_deposit = [{ denom: DENOM, amount: "10000000" }];
   app.gov.params.expedited_min_deposit = [{ denom: DENOM, amount: "50000000" }];
   app.evm.params.evm_denom = DENOM;

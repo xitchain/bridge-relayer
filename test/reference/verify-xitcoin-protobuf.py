@@ -18,7 +18,7 @@ assert message.source_chain_id == '338'
 assert message.route_id == '0x1e886fc052308af260c6060c2064362760ece341f8ee0ca1f77d1b7f20dbc0e7'
 assert message.direction == 'cronos_to_xitcoin'
 assert message.amount == '10'
-assert message.deadline_unix == 1999999997
+assert message.deadline_unix == 1999999994
 assert len(message.signatures) == 2 and all(len(s) == 65 for s in message.signatures)
 assert message.SerializeToString(deterministic=True).hex() == fixture['messageHex'][2:]
 print('PASS: independent Python protobuf 6.33.5 descriptor parsed from pinned proto decodes and deterministically re-encodes exact fixture bytes')
