@@ -1,18 +1,36 @@
 #!/bin/sh
 # Prévient le salon privé des admins quand le contrôle du coffre change d'état,
 # et pour chaque nouvel événement du coffre Cronos (tableau Runbook de
-# BRIDGE_VAULT.md), une seule fois par événement.
+# BRIDGE_VAULT.md), une seule fois par événement. Prévient aussi quand un
+# transfert attend depuis trop longtemps, quand un service du pont est arrêté
+# et quand les événements du coffre ne sont plus lisibles. Un envoi refusé
+# n'empêche jamais les suivants : il est refait au passage d'après.
 set -eu
 STATUS=${XITCOIN_ALERTE_STATUS:-/var/lib/xitcoin-bridge/reconciler/status.json}
 ETAT=${XITCOIN_ALERTE_ETAT:-/var/lib/xitcoin-bridge/alerte/etat}
 VUS=${XITCOIN_ALERTE_VUS:-/var/lib/xitcoin-bridge/alerte/evenements-vus}
 URL=$(cat "${XITCOIN_ALERTE_URL_FILE:-/etc/xitcoin-bridge/alerte-discord.url}")
 EXPLORATEUR=${XITCOIN_ALERTE_EXPLORATEUR:-https://explorer.cronos.org/testnet/tx/}
+# Dossier des signaux déjà envoyés, et services à surveiller.
+SIGNAUX=${XITCOIN_ALERTE_SIGNAUX:-/var/lib/xitcoin-bridge/alerte/signaux}
+SERVICES=${XITCOIN_ALERTE_SERVICES:-xitcoin-bridge-coordinator xitcoin-bridge-reconciler xitcoin-bridge-submitter-cronos-testnet xitcoin-bridge-submitter-xitcoin-testnet}
+# Le versement quotidien des commissions arrête un service 15 minutes au plus.
+ARRET_MAX=${XITCOIN_ALERTE_ARRET_MAX:-1200}
 maintenant=$(date +%s)
+mkdir -p "$SIGNAUX"
 
 envoyer() {
   corps=$(jq -nc --arg c "$1" '{content:$c, allowed_mentions:{parse:[]}}')
   curl -fsS --max-time 20 -H 'Content-Type: application/json' -d "$corps" "$URL" >/dev/null
+}
+
+# signal NOM actif|calme TEXTE_DEBUT TEXTE_FIN : un message au début, un à la fin.
+signal() {
+  if [ "$2" = actif ]; then
+    [ -e "$SIGNAUX/$1" ] || { envoyer "$3" && : > "$SIGNAUX/$1"; } || true
+  elif [ -e "$SIGNAUX/$1" ]; then
+    { envoyer "$4" && rm -f "$SIGNAUX/$1"; } || true
+  fi
 }
 
 # Événements du coffre : chacun est envoyé une fois (identifiant
@@ -23,7 +41,7 @@ if [ -r "$STATUS" ]; then
   | while IFS="$(printf '\t')" read -r id gravite nom bloc tx details; do
       grep -qxF "$id" "$VUS" && continue
       case "$gravite" in critical) icone="🚨";; *) icone="ℹ️";; esac
-      envoyer "$icone Coffre Cronos testnet : $nom au bloc $bloc. $details ${EXPLORATEUR}$tx"
+      envoyer "$icone Coffre Cronos testnet : $nom au bloc $bloc. $details ${EXPLORATEUR}$tx" || break
       echo "$id" >> "$VUS"
     done
   # Garder les 500 derniers identifiants.
@@ -40,6 +58,38 @@ else
   verifie=0; statut=inconnu; coffre="?"; chaine="?"; ecart="?"
 fi
 [ $((maintenant - verifie)) -gt 300 ] && statut=arrete
+
+# Transferts en attente depuis trop longtemps, un signal par sens. Sans lecture
+# récente, rien n'est annoncé : le contrôle arrêté a déjà son message.
+if [ "$statut" != arrete ]; then
+  for sens in cronos xitcoin; do
+    case "$sens" in cronos) trajet="Cronos vers Xitchain";; *) trajet="Xitchain vers Cronos";; esac
+    attente=$(jq -r --arg s "$sens" '[(.stalled // [])[] | select(.source == $s)][0] // empty | "\(.count) \(.oldestSeconds)"' "$STATUS")
+    if [ -n "$attente" ]; then
+      signal "attente-$sens" actif "🚨 Pont testnet : transfert bloqué de $trajet. ${attente% *} en attente, le plus ancien depuis $((${attente#* } / 60)) minutes." ""
+    elif [ "$(jq -r '.report.status // ""' "$STATUS")" != "" ]; then
+      signal "attente-$sens" calme "" "✅ Pont testnet : plus aucun transfert bloqué de $trajet."
+    fi
+  done
+  aveugle=$(jq -r 'if .vaultEventsBlind == true then "actif" else "calme" end' "$STATUS")
+  signal evenements-illisibles "$aveugle" "🚨 Pont testnet : les événements du coffre Cronos ne sont plus lisibles." "✅ Pont testnet : les événements du coffre Cronos sont de nouveau lisibles."
+fi
+
+# Services arrêtés depuis plus longtemps qu'un versement quotidien.
+if command -v systemctl >/dev/null 2>&1; then
+  for service in $SERVICES; do
+    # Un service qui n'est pas installé sur cette machine n'est pas surveillé.
+    [ "$(systemctl show -p LoadState --value "$service" 2>/dev/null || true)" = loaded ] || continue
+    etat_service=$(systemctl is-active "$service" 2>/dev/null || true)
+    case "$etat_service" in
+      active) rm -f "$SIGNAUX/depuis-$service"; signal "arret-$service" calme "" "✅ Pont testnet : le service $service fonctionne de nouveau.";;
+      inactive|failed|activating|deactivating)
+        [ -e "$SIGNAUX/depuis-$service" ] || echo "$maintenant" > "$SIGNAUX/depuis-$service"
+        [ $((maintenant - $(cat "$SIGNAUX/depuis-$service"))) -ge "$ARRET_MAX" ] \
+          && signal "arret-$service" actif "🚨 Pont testnet : le service $service est arrêté." "";;
+    esac
+  done
+fi
 
 avant=$(cat "$ETAT" 2>/dev/null || echo ok)
 [ "$statut" = "$avant" ] && exit 0

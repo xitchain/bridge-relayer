@@ -7,10 +7,10 @@ import { BroadcastLedger } from "./broadcast-ledger.js";
 import { SubmissionUnavailable } from "./durable-broadcast.js";
 import { createEncryptedKeystoreDigestSigner } from "./secure-keystore.js";
 import { validateXitcoinTestnetManifest } from "./submitter-manifest.js";
-import { bech32Bytes, xitcoinLedgerBinding } from "./xitcoin-submitter.js";
+import { bech32Bytes, sequenceConsumedAt, xitcoinLedgerBinding } from "./xitcoin-submitter.js";
 import { XitcoinRpcQuorum } from "./xitcoin-rpc.js";
 import { MSG_COLLECT_OUTBOUND_FEES, XITCOIN_TESTNET_CHAIN_ID, accountOfPublicKey, assembleSimulationTx, assembleTxRaw,
-  buildXitcoinSignDoc, cosmosSignature, encodeCollectOutboundFees, verifyXitcoinSignature } from "./xitcoin-transaction.js";
+  buildXitcoinSignDoc, cosmosSignature, encodeCollectOutboundFees, sameSignedContent, signedContent, verifyXitcoinSignature } from "./xitcoin-transaction.js";
 import { nodeFetch } from "./node-fetch.js";
 
 // Daily payout of the matured outbound commissions (pos-chain #130): one
@@ -38,7 +38,9 @@ function readPending(path) {
   let value;
   try { value = JSON.parse(readFileSync(path, "utf8")); } catch { throw unavailable("collect_pending_unreadable"); }
   if (!value || value.version !== 1 || !Number.isSafeInteger(value.nonce) || value.nonce < 0 || !HASH.test(value.transactionHash)
-      || !Number.isSafeInteger(value.timeoutHeight) || value.timeoutHeight < 1) throw unavailable("collect_pending_unreadable");
+      || !Number.isSafeInteger(value.timeoutHeight) || value.timeoutHeight < 1
+      // Absent only in a file written before signed bytes were kept.
+      || (value.signedHex !== undefined && (typeof value.signedHex !== "string" || signedContent(value.signedHex) === null))) throw unavailable("collect_pending_unreadable");
   return value;
 }
 function writePending(path, value) {
@@ -88,8 +90,29 @@ export function createFeeCollector({ manifest, rpc, signer, ledger, pendingPath,
       timeoutHeight: String(timeoutHeight) });
   }
 
+  // The transaction of the block that consumed our sequence carrying our exact
+  // signed content: our bytes, or the same signed content wrapped again by
+  // someone else under another hash (it spends our sequence and pays the same
+  // commissions). Null when that block is not found or holds neither.
+  async function includedElsewhere(pending, tip) {
+    if (pending.signedHex === undefined) return null;
+    const height = await sequenceConsumedAt(rpc, submitter, pending.nonce, tip, x.historyBlocks);
+    if (height === undefined || height === null) return null;
+    const ours = signedContent(pending.signedHex), sequenceEvent = `${submitter}/${pending.nonce}`;
+    const block = await rpc.block(height);
+    for (const [index, tx] of block.txs.entries()) {
+      if (!sameSignedContent(signedContent(tx), ours)) continue;
+      const answers = await rpc.txSettled(block.txHashes[index]);
+      if (answers.every((answer) => answer.ok && answer.value !== null && answer.value.height === height
+          && answer.value.accountSequences.includes(sequenceEvent))) {
+        return { outcome: "included", code: answers[0].value.code, height, transactionHash: block.txHashes[index] };
+      }
+    }
+    return null;
+  }
+
   // "included" when every origin returns the transaction with our sequence
-  // consumed, "dropped" when every origin shows the sequence unused after the
+  // consumed, or another one carrying our signed content; "dropped" when every origin shows the sequence unused after the
   // timeout height, otherwise null (not settled yet).
   async function settle(pending) {
     const answers = await rpc.txSettled(pending.transactionHash);
@@ -101,6 +124,7 @@ export function createFeeCollector({ manifest, rpc, signer, ledger, pendingPath,
     const tip = min((await rpc.chainId()).map((status) => status.height));
     if (current !== null && current.sequence === pending.nonce && tip > pending.timeoutHeight
         && answers.every((answer) => answer.ok && answer.value === null)) return { outcome: "dropped" };
+    if (current !== null && current.sequence > pending.nonce) return includedElsewhere(pending, tip);
     return null;
   }
 
@@ -109,9 +133,12 @@ export function createFeeCollector({ manifest, rpc, signer, ledger, pendingPath,
     for (;;) {
       const result = await settle(pending);
       if (result?.outcome === "included") {
-        ledger.recordAccountTransaction(lease, pending.nonce);
+        // A stop between these two writes leaves the file behind with its
+        // sequence already recorded: then only the file is left to remove.
+        if (ledger.nextNonce() !== pending.nonce + 1) ledger.recordAccountTransaction(lease, pending.nonce);
         rmSync(pendingPath, { force: true });
-        return Object.freeze({ action: result.code === 0 ? "collected" : "collect_failed_on_chain", transactionHash: pending.transactionHash,
+        return Object.freeze({ action: result.code === 0 ? "collected" : "collect_failed_on_chain",
+          transactionHash: result.transactionHash ?? pending.transactionHash,
           height: result.height, ...(result.code === 0 ? {} : { code: "collect_transaction_failed" }) });
       }
       if (result?.outcome === "dropped") {
@@ -156,7 +183,7 @@ export function createFeeCollector({ manifest, rpc, signer, ledger, pendingPath,
       if (!verifyXitcoinSignature({ bodyBytes: doc.bodyBytes, authInfoBytes: doc.authInfoBytes, chainId,
         accountNumber: current.accountNumber, signatureHex: `0x${signature.toString("hex")}`, publicKey })) throw new Error();
     } catch { throw unavailable("submitter_signature_rejected"); }
-    const record = { nonce: current.sequence, transactionHash: custody.transactionHash, timeoutHeight };
+    const record = { nonce: current.sequence, transactionHash: custody.transactionHash, timeoutHeight, signedHex: custody.signedHex };
     writePending(pendingPath, record);
     await rpc.broadcast(custody.signedHex);
     const settled = await settlePending(lease, record);

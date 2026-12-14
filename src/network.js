@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { Buffer } from "node:buffer";
 import { FetchRequest, JsonRpcProvider, getAddress, isHexString } from "ethers";
 
-import { boundedRequest, createBoundedGetFetch } from "./bounded-transport.js";
+import { XITCOIN_RESPONSE_BYTES, boundedRequest, createBoundedGetFetch } from "./bounded-transport.js";
 import { nodeFetch } from "./node-fetch.js";
 
 function positiveInteger(value, label, minimum = 1) {
@@ -93,7 +93,7 @@ export class CometBftHttpClient {
     decodeBlock,
     decodeTransaction,
     timeoutMs = 10_000,
-    maxResponseBytes = 8 * 1024 * 1024,
+    maxResponseBytes = XITCOIN_RESPONSE_BYTES,
     allowHttp = false,
     fetchImpl = null,
     onSkip = reportSkippedOutboundEvent,
@@ -207,16 +207,20 @@ export class CometBftHttpClient {
     return records;
   }
 
-  async outboundTransfer(transactionHash, messageIndex) {
+  // Several burns may share one message index (two burns inside one authz
+  // MsgExec): the request ID, unique on the chain, tells them apart.
+  async outboundTransfer(transactionHash, messageIndex, requestId) {
     const transaction = hash(transactionHash, "Xitcoin transaction hash");
     const index = positiveInteger(messageIndex, "message index", 0);
+    const request = hash(requestId, "Xitcoin request ID");
     const result = await this.request("/tx", { hash: transaction, prove: "false" });
     const height = positiveInteger(result.height, "Xitcoin transaction height", 0);
     const block = await this.block(height);
     const decoded = await this.decodeTransaction({ transactionHash: transaction, height, blockHash: block.hash, result,
       onSkip: this.onSkip });
     if (!Array.isArray(decoded)) throw new Error("Xitcoin transaction decoder must return an array");
-    const record = decoded.find((item) => Number(item.messageIndex ?? 0) === index);
+    const record = decoded.find((item) => Number(item.messageIndex ?? 0) === index
+      && hash(item.requestId, "Xitcoin request ID") === request);
     return record ? { ...record, blockHeight: height, blockHash: block.hash, transactionHash: transaction } : null;
   }
 }
@@ -241,10 +245,18 @@ function textAttribute(value) {
   return text;
 }
 
+// The attributes the relayer reads. Any other one is ignored, whatever its
+// value or repetition: nested authz messages repeat `authz_msg_index`, and the
+// chain may add attributes. A repeated attribute of this list still stops.
+const OUTBOUND_ATTRIBUTES = Object.freeze(["request_id", "route_id", "sender", "destination", "amount", "nonce"]);
+const READ_ATTRIBUTES = new Set([...OUTBOUND_ATTRIBUTES, "msg_index"]);
+
 function attributes(event) {
   const result = new Map();
   for (const attribute of event.attributes ?? []) {
-    const key = textAttribute(attribute.key);
+    let key;
+    try { key = textAttribute(attribute.key); } catch { continue; } // never one of the names read here
+    if (!READ_ATTRIBUTES.has(key)) continue;
     if (result.has(key)) throw new Error(`duplicate Xitcoin event attribute ${key}`);
     result.set(key, textAttribute(attribute.value));
   }
@@ -269,8 +281,7 @@ function skipped(onSkip, details) {
 function outboundEvent(event, transactionHash, fallbackMessageIndex = 0, { height = null, onSkip } = {}) {
   if (textAttribute(event.type) !== "bridge_outbound_burned") return null;
   const values = attributes(event);
-  const required = ["request_id", "route_id", "sender", "destination", "amount", "nonce"];
-  if (required.some((key) => !values.has(key))) throw new Error("incomplete Xitcoin outbound event");
+  if (OUTBOUND_ATTRIBUTES.some((key) => !values.has(key))) throw new Error("incomplete Xitcoin outbound event");
   const transaction = hash(transactionHash, "Xitcoin transaction hash");
   const messageIndexText = values.get("msg_index") ?? String(fallbackMessageIndex);
   const where = { height, transactionHash: transaction, messageIndex: /^(0|[1-9][0-9]{0,8})$/.test(messageIndexText) ? Number(messageIndexText) : null };

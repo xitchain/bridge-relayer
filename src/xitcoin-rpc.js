@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { types } from "node:util";
 import { getAddress } from "ethers";
-import { TransportError, boundedRequest, endpoint, parseBoundedJson, TRANSPORT_LIMITS } from "./bounded-transport.js";
+import { TransportError, boundedRequest, endpoint, parseBoundedJson, TRANSPORT_LIMITS, XITCOIN_RESPONSE_BYTES } from "./bounded-transport.js";
 import { ETH_SECP256K1_PUBKEY, FEE_DENOM, XITCOIN_MAINNET_CHAIN_ID, XITCOIN_TESTNET_CHAIN_ID, decodeSimulateCollect, decodeSimulateGasUsed,
   encodeSimulateRequest } from "./xitcoin-transaction.js";
 import { nodeFetch } from "./node-fetch.js";
@@ -353,7 +353,7 @@ function origins(values, allowLoopbackHttp) {
 export class XitcoinRpcQuorum {
   #origins;
 
-  constructor({ origins: values, allowLoopbackHttp = false, timeoutMs = 10_000, maxBytes = 4 * 1024 * 1024, fetchImpl = nodeFetch }) {
+  constructor({ origins: values, allowLoopbackHttp = false, timeoutMs = 10_000, maxBytes = XITCOIN_RESPONSE_BYTES, fetchImpl = nodeFetch }) {
     if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > TRANSPORT_LIMITS.maxTimeoutMs || typeof fetchImpl !== "function") {
       throw new TransportError("invalid_limits");
     }

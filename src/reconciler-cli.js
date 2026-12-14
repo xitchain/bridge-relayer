@@ -18,7 +18,7 @@ function integer(value, label, minimum, maximum) {
 
 export function loadReconcilerConfig(path) {
   const config = JSON.parse(readFileSync(path, "utf8"));
-  const allowed = ["version", "mode", "storePath", "statusPath", "intervalSeconds", "reconcilerMode", "deficitRounds", "blindRounds", "tolerance", "cronos", "xitcoin", "vaultEventsPath"];
+  const allowed = ["version", "mode", "storePath", "statusPath", "intervalSeconds", "reconcilerMode", "deficitRounds", "blindRounds", "stalledAfterSeconds", "tolerance", "cronos", "xitcoin", "vaultEventsPath"];
   for (const key of Object.keys(config)) if (!allowed.includes(key)) throw new Error(`unknown reconciler config field: ${key}`);
   if (config.version !== 1 || !["testnet", "mainnet"].includes(config.mode)) throw new Error("reconciler config version or mode is invalid");
   if (!RECONCILER_MODES.includes(config.reconcilerMode)) throw new Error("reconciler mode is invalid");
@@ -40,6 +40,7 @@ export function loadReconcilerConfig(path) {
     reconcilerMode: config.reconcilerMode,
     deficitRounds: integer(config.deficitRounds, "deficit rounds", 1, 100),
     blindRounds: integer(config.blindRounds ?? 10, "blind rounds", 1, 1_000),
+    stalledAfterSeconds: integer(config.stalledAfterSeconds ?? 3_600, "stalled threshold", 60, 2_592_000),
     tolerance: BigInt(config.tolerance ?? "0"),
     source: {
       cronosRpcUrls: cronos.rpcUrls, vault: cronos.vault, vaultCodeHash: cronos.vaultCodeHash.toLowerCase(),
@@ -91,6 +92,7 @@ async function main() {
     source: connectReconciliationSource({ ...config.source, storePath: config.storePath }),
     alert: async (event) => { alerts.push(event); process.stdout.write(`${json({ alert: event })}\n`); },
     mode: config.reconcilerMode, tolerance: config.tolerance, confirmations: config.deficitRounds, blindRounds: config.blindRounds,
+    stalledAfterSeconds: config.stalledAfterSeconds,
   });
   // Runbook events of the vault (BRIDGE_VAULT.md): every new one is an alert,
   // and the latest ones are kept in the status file (`vaultEvents`) for the
@@ -114,7 +116,8 @@ async function main() {
       previous: vaultEvents, blindRounds: config.blindRounds, unreadable: () => unreadableEventRounds, setUnreadable: (value) => { unreadableEventRounds = value; },
       nowUnix: report.checkedAt });
     const status = { checkedAt: report.checkedAt, status: report.status ?? report.kind, report, alerts: [...alerts],
-      vaultEvents: vaultEvents.recent, vaultEventsScannedTo: vaultEvents.scannedTo, vaultEventsBehind: vaultEvents.behind };
+      vaultEvents: vaultEvents.recent, vaultEventsScannedTo: vaultEvents.scannedTo, vaultEventsBehind: vaultEvents.behind,
+      stalled: report.stalled ?? [], vaultEventsBlind: unreadableEventRounds >= config.blindRounds };
     writeStatus(config.statusPath, status);
     if (report.status) process.stdout.write(`${json({ status: report.status, vaultLocked: report.vaultLocked, chainOutstanding: report.chainOutstanding, supplyBacking: report.supplyBacking, refundPending: report.refundPending, unscannedDeposits: report.unscannedDeposits, cronosHeight: report.cronosHeight, xitcoinHeight: report.xitcoinHeight })}\n`);
     for (let waited = 0; waited < config.intervalSeconds && !stopping; waited += 1) await delay(1_000);

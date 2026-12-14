@@ -20,7 +20,11 @@ export class TransportError extends Error {
 const LOOPBACK = new Set(["127.0.0.1", "[::1]", "localhost"]);
 const TRANSPORT_CODES = Object.freeze({ SIGNER_TIMEOUT: "timeout", SIGNER_SIZE: "response_too_large",
   SIGNER_LENGTH: "response_too_large", SIGNER_ENCODING: "invalid_encoding", SIGNER_STREAM: "invalid_response" });
-export const TRANSPORT_LIMITS = Object.freeze({ maxTimeoutMs: 60_000, maxBytes: 16 * 1024 * 1024, maxRequestBytes: 131_072 });
+// Largest Xitcoin answer any component reads. A block holds at most 22,020,096
+// bytes (genesis `max_bytes`), about 29.4 million characters in base64: every
+// reader uses this same bound, so that none stops on a block another accepts.
+export const XITCOIN_RESPONSE_BYTES = 48 * 1024 * 1024;
+export const TRANSPORT_LIMITS = Object.freeze({ maxTimeoutMs: 60_000, maxBytes: XITCOIN_RESPONSE_BYTES, maxRequestBytes: 131_072 });
 // The only request header a caller may add: a Cosmos SDK REST query at one
 // committed height. Everything else is fixed by this module.
 const REQUEST_HEADERS = Object.freeze({ "x-cosmos-block-height": /^[1-9][0-9]{0,18}$/ });

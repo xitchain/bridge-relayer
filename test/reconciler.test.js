@@ -78,7 +78,10 @@ test("decodes the chain outstanding store value and sums in-flight transfers fro
   // A failed row without a refusal code (from before them) is unreviewed:
   // reported, not counted, until an operator reviews it as owed or records
   // its refund.
-  const base = { lockedNotMinted: 7n, burnedNotReleased: 3n, cronosCheckpoint: null };
+  const since = (source, ref) => store.database.prepare("SELECT observed_at FROM transfers WHERE source_chain = ? AND source_ref = ?").get(source, ref).observed_at;
+  const unfinished = { cronos: { count: 1, oldestUnix: since("cronos", "aa".repeat(32)) },
+    xitcoin: { count: 1, oldestUnix: since("xitcoin", `0x${"cc".repeat(32)}`) } };
+  const base = { lockedNotMinted: 7n, burnedNotReleased: 3n, cronosCheckpoint: null, unfinished };
   assert.deepEqual(inFlightFromStore(store), { ...base, refundPending: 5n, unreviewedFailed: 5n, unreviewedFailedCount: 1 });
   store.reviewFailedAsOwed("cronos", "bb".repeat(32));
   assert.deepEqual(inFlightFromStore(store), { ...base, refundPending: 5n, unreviewedFailed: 0n, unreviewedFailedCount: 0 });
@@ -90,6 +93,35 @@ test("decodes the chain outstanding store value and sums in-flight transfers fro
   store.advanceCheckpoint("cronos", 9, blockHash);
   assert.deepEqual(inFlightFromStore(store, { cronosHeight: 8 }), { ...base, refundPending: 0n, unreviewedFailed: 0n, unreviewedFailedCount: 0, cronosCheckpoint: 9 });
   assert.equal(inFlightFromStore(store, { cronosHeight: 9 }).lockedNotMinted, 47n);
+  store.close();
+});
+
+test("a transfer stuck for too long is a critical alert per direction while the accounting stays balanced", async () => {
+  const store = new RelayStore();
+  const blockHash = `0x${"11".repeat(32)}`;
+  store.observe({ sourceChain: "cronos", sourceRef: "aa".repeat(32), routeId: "r", blockHeight: 1, blockHash, payload: { amount: "2000" } });
+  store.observe({ sourceChain: "xitcoin", sourceRef: `0x${"cc".repeat(32)}`, routeId: "r", blockHeight: 1, blockHash, payload: { amount: "1000" } });
+  store.database.exec("UPDATE transfers SET observed_at = 1000 WHERE source_chain = 'cronos'");
+  store.database.exec("UPDATE transfers SET observed_at = 3000 WHERE source_chain = 'xitcoin'");
+  // Retries refresh the row; its age does not move.
+  store.transition("cronos", "aa".repeat(32), "finalized");
+  const alerts = [];
+  const reconciler = new Reconciler({ alert: async (event) => { alerts.push(event); }, source: {
+    vaultLocked: async () => ({ amount: 103_000n, height: 9 }), chainOutstanding: async () => ({ amount: 100_000n, height: 9 }),
+    inFlight: async () => inFlightFromStore(store) } });
+  const early = await reconciler.runOnce({ nowUnix: 4_599 });
+  assert.deepEqual([early.status, early.stalled, alerts.length], ["ok", [], 0]);
+  const late = await reconciler.runOnce({ nowUnix: 4_600 });
+  assert.equal(late.status, "ok");
+  assert.deepEqual(late.stalled, [{ source: "cronos", count: 1, oldestSeconds: 3_600 }]);
+  assert.deepEqual(alerts, [{ severity: "critical", kind: "transfers_stalled", source: "cronos", count: 1, oldestSeconds: 3_600, checkedAt: 4_600 }]);
+  alerts.length = 0;
+  assert.equal((await reconciler.runOnce({ nowUnix: 10_000 })).stalled.length, 2);
+  assert.deepEqual(alerts.map((event) => event.source), ["cronos", "xitcoin"]);
+  // A finished transfer no longer counts.
+  store.database.exec("UPDATE transfers SET state = 'completed'");
+  assert.deepEqual((await reconciler.runOnce({ nowUnix: 10_001 })).stalled, []);
+  assert.throws(() => new Reconciler({ source: source([]), alert: async () => {}, stalledAfterSeconds: 1 }), /stalled/);
   store.close();
 });
 

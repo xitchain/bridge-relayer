@@ -270,6 +270,27 @@ test("transfer-specific conditions defer, route conditions wait, identity mismat
     { action: "halt", code: "stored_request_mismatch" });
 });
 
+test("an approval signed before a signer rotation waits for a new one; a damaged quorum still halts", async () => {
+  // The stored approvals are those of signers 1 and 2; signer 1 is replaced.
+  const rotatedSet = [signers[1], signers[2], computeAddress(keys[3].publicKey)];
+  const rotation = (approvals) => {
+    const context = setup();
+    const rotated = createXitcoinAdapter({ manifest: { ...context.config, xitcoin: { ...context.config.xitcoin, authorizedSigners: rotatedSet } },
+      rpc: context.rpc, signer: { signerAddress: computeAddress(SUBMITTER_KEY.publicKey), compressedPublicKey: SUBMITTER_KEY.compressedPublicKey,
+        signDigest: async (digest) => SUBMITTER_KEY.sign(digest).serialized }, verifySource: async () => {} });
+    context.model.state.route = { ...context.model.state.route, bridge_signers: rotatedSet };
+    return rotated.assess({ ...context.stored, approvals: approvals(context.stored.approvals) });
+  };
+  assert.deepEqual(await rotation((items) => items), { action: "wait", code: "approval_expired_awaiting_reissue", defer: true });
+  for (const [damage, code] of [
+    [(items) => items.slice(0, 1), "stored_request_mismatch"],
+    [(items) => [items[0], { ...items[1], digest: `0x${"9".repeat(64)}` }], "stored_request_mismatch"],
+    [(items) => [items[1], items[1]], "stored_quorum_invalid"],
+    [(items) => [items[0], { ...items[1], signature: items[0].signature }], "stored_quorum_invalid"],
+    [([one, two]) => [{ ...one, signer: two.signer }, { ...two, signer: one.signer }], "stored_quorum_invalid"],
+  ]) assert.deepEqual(await rotation(damage), { action: "halt", code });
+});
+
 test("sequence ownership: the chain's sequence must equal the ledger's next nonce after the first transaction", async () => {
   const context = setup();
   const assessed = await context.adapter.assess(context.stored);

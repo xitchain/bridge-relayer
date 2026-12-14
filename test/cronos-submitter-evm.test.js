@@ -6,7 +6,7 @@ import { spawn } from "node:child_process";
 import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { AbiCoder, Interface, JsonRpcProvider, TypedDataEncoder, ZeroAddress, ZeroHash, encryptKeystoreJsonSync, keccak256 } from "ethers";
+import { AbiCoder, ContractFactory, Interface, JsonRpcProvider, Wallet, TypedDataEncoder, ZeroAddress, ZeroHash, computeAddress, encryptKeystoreJsonSync, keccak256 } from "ethers";
 import { BroadcastLedger } from "../src/broadcast-ledger.js";
 import { approveFinalizedTransfer, buildTransferApprovalRequest, returnExpiredApprovals } from "../src/coordinator.js";
 import { createApprovalRetirementVerifier } from "../src/approval-retirement.js";
@@ -36,6 +36,7 @@ const evm = evmAvailability();
 const options = { skip: evm.skip, timeout: 240_000 };
 const VAULT = new Interface(["function processedBurns(bytes32) view returns (bool)", "function pause()", "function paused() view returns (bool)",
   "function resume(uint256 nonce,uint256 deadline,bytes[] signatures)", "function balanceOf(address) view returns (uint256)",
+  "function rotateSigners(address[3] newSigners,uint256 nonce,uint256 deadline,bytes[] signatures)", "function executeSignerRotation(uint256 queuedNonce)",
   "function executeResume(uint256 queuedNonce)", "function refundBurnId(bytes32 depositId) view returns (bytes32)",
   "function updateLimits(uint256 newMaxReleaseAmount,uint256 newDailyReleaseLimit,uint256 nonce,uint256 deadline,bytes[] signatures)"]);
 const TOKEN = new Interface(["function configure(uint8 mode,address target,bytes data)"]);
@@ -586,6 +587,67 @@ function thirdPartyRelease(chain, bridge, store, burn, options = {}) {
       return hash;
     });
 }
+
+// The caller of release() chooses how many other logs its transaction carries.
+test("a release by a contract that emits many other logs is recorded as released elsewhere and the queue moves on", options, () => scenario(async ({ chain, bridge, store, runtime, facts, burns }) => {
+  const provider = new JsonRpcProvider(chain.url, 338, { staticNetwork: true, cacheTimeout: -1 });
+  try {
+    const { abi, bytecode } = compile(evm.forge, "noisy-caller").NoisyCaller;
+    const noisy = await new ContractFactory(abi, bytecode, new Wallet(localKeys.deployer.privateKey, provider)).deploy();
+    await noisy.waitForDeployment();
+    const [first] = [...burns].sort((a, b) => (a.requestId < b.requestId ? -1 : 1));
+    const { payload } = store.approvalRequest("xitcoin", first.requestId);
+    const signatures = store.approvals("xitcoin", first.requestId).map((approval) => approval.signature);
+    const data = RELEASE.encodeFunctionData("release", [payload.sourceBurnId, payload.recipient, payload.amount, payload.signerSetVersion, payload.deadline, signatures]);
+    const receipt = await (await noisy.relay(bridge.vault, 100, data)).wait();
+    assert.ok(receipt.logs.length > 100);
+    await facts.mine(10);
+    const rt = await runtime();
+    for (const burn of burns) if (facts.relay(burn).state !== "completed") await completes(rt, facts, burn);
+    assert.equal(store.get("xitcoin", first.requestId).release_ref, receipt.hash);
+    assert.equal(await facts.balance(), 2n * AMOUNT);
+    assert.equal(await facts.nonce(), 1); // only the other transfer needed us
+  } finally { provider.destroy(); }
+}, { burns: 2 }));
+
+test("main vault: approvals of the signer set before a rotation wait for new ones and never stop the queue", options, () => scenario(async ({ chain, bridge, runtime, facts, manifest, store, burns }) => {
+  const rotated = [signers[0], signers[1], computeAddress(keys[3].publicKey)];
+  const deadline = Math.floor(Date.now() / 1000) + 600;
+  const signatures = controlSignatures({ vault: bridge.vault, action: "ROTATE_SIGNERS", nonce: 0, deadline, keys: [keys[0], keys[1]],
+    payloadHash: keccak256(AbiCoder.defaultAbiCoder().encode(["address[3]"], [rotated])) });
+  const send = async (data) => included(chain, await signedCall(chain, localKeys.deployer, { to: bridge.vault, data }));
+  await send(VAULT.encodeFunctionData("rotateSigners", [rotated, 0, deadline, signatures]));
+  await warp(chain, MAIN_GOVERNANCE.limitIncreaseDelay + 1);
+  await send(VAULT.encodeFunctionData("executeSignerRotation", [0]));
+  await facts.mine(5);
+  const using = (signerSetVersion) => ({ manifestOverride: { ...manifest, cronos: { ...manifest.cronos, signerSetVersion, authorizedSigners: rotated } } });
+
+  const rt = await runtime(using("2"));
+  assert.deepEqual((await rt.runOnce()).waiting, ["approval_expired_awaiting_reissue", "approval_expired_awaiting_reissue"]);
+  for (const burn of burns) {
+    assert.equal(facts.relay(burn).state, "approved");
+    assert.deepEqual({ ...store.reissueRequested("xitcoin", burn.requestId) },
+      { digest: store.approvalRequest("xitcoin", burn.requestId).digest, destinationRef: null });
+  }
+  assert.equal(await facts.nonce(), 0);
+  const ledger = facts.ledger();
+  try { assert.equal(ledger.blocking().length, 0); } finally { ledger.close(); }
+}, { version: "main", burns: 2, deadlineOffset: 7_200 }));
+
+test("an approval of a later signer set than the submitter's is never excused", options, () => scenario(async ({ runtime, facts, store, burns, bridge }) => {
+  const [burn] = burns;
+  store.observe({ sourceChain: "xitcoin", sourceRef: burn.requestId, routeId: XITCOIN_TESTNET_ROUTE_ID, blockHeight: burn.height,
+    blockHash: blockHash(burn.height), transactionHash: burn.transactionHash, messageIndex: 0,
+    payload: { requestId: burn.requestId, sender: "xtc1sender", destination: burn.recipient, amount: burn.amount, nonce: burn.nonce } });
+  const transfer = store.transition("xitcoin", burn.requestId, "finalized");
+  const request = buildTransferApprovalRequest({ transfer, routeId: XITCOIN_TESTNET_ROUTE_ID, cronosRouteId: TESTNET_ROUTE_ID,
+    cronosChainId: 338, cronosVault: bridge.vault, signerSetVersion: 2, deadlineUnix: Math.floor(Date.now() / 1000) + 3_600 });
+  store.persistApprovalRequest("xitcoin", burns[0].requestId, request);
+  for (const approval of sign(request)) store.recordApproval("xitcoin", burns[0].requestId, approval);
+  store.transition("xitcoin", burns[0].requestId, "approved");
+  await assert.rejects((await runtime()).runOnce(), (error) => error instanceof SubmissionHalt && error.code === "stored_request_mismatch");
+  assert.equal(await facts.nonce(), 0);
+}, { approved: 0 }));
 
 test("a front-run copying our pending calldata is recorded as released elsewhere and the queue moves on", options, () => scenario(async ({ chain, bridge, runtime, facts, burns, approve }) => {
   await chain.rpc("evm_setAutomine", [false]);

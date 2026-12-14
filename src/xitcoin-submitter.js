@@ -9,7 +9,7 @@ import { buildTransferApprovalRequest } from "./coordinator.js";
 import { openExistingRelayStore } from "./cronos-submitter.js";
 import { CronosRpcQuorum, RpcDisagreement, RpcInvalid } from "./cronos-rpc.js";
 import { boundedCronosProviders } from "./cronos-source.js";
-import { verifiedDestinationQuorum } from "./destination-validation.js";
+import { quorumOfReplacedSigners, verifiedDestinationQuorum } from "./destination-validation.js";
 import { runDurableSubmissionCycle, SubmissionUnavailable } from "./durable-broadcast.js";
 import { TESTNET_ROUTE_ID } from "./preflight.js";
 import { DIRECTION_INBOUND, attestationId, attestationPayloadHash } from "./protocol.js";
@@ -46,6 +46,21 @@ const min = (values) => values.reduce((a, b) => (b < a ? b : a));
 const sorted = (values) => values.map((value) => value.toLowerCase()).sort();
 const stable = (value) => JSON.stringify(value);
 const lower = (hash) => hash.toLowerCase();
+// The lowest height whose committed state shows the account's sequence consumed
+// (the block that consumed it), searched within the last `historyBlocks` blocks
+// with height-pinned reads every origin agrees on; null when it was consumed
+// before that window, undefined when not yet at the lowest origin height.
+export async function sequenceConsumedAt(rpc, account, nonce, tip, historyBlocks) {
+  let low = Math.max(1, tip - historyBlocks), high = tip;
+  if (await rpc.sequenceAt(account, high) <= nonce) return undefined;
+  if (await rpc.sequenceAt(account, low) > nonce) return null;
+  while (high - low > 1) {
+    const middle = Math.floor((low + high) / 2);
+    if (await rpc.sequenceAt(account, middle) > nonce) high = middle; else low = middle;
+  }
+  return high;
+}
+
 // A canonical lower-case Xitcoin account of 20 bytes, other than the zero and
 // 0x...dEaD accounts (evmAddressToBech32 refuses both).
 function validRecipient(value) {
@@ -268,21 +283,6 @@ export function createXitcoinAdapter({ manifest, rpc, signer, verifySource }) {
     return null;
   }
 
-  // The lowest height whose committed state shows our sequence consumed (the
-  // block that consumed it), searched within the last `historyBlocks` blocks
-  // with height-pinned reads every origin agrees on; null when it was consumed
-  // before that window, undefined when not yet at the lowest origin height.
-  async function sequenceConsumedAt(nonce, tip) {
-    let low = Math.max(1, tip - x.historyBlocks), high = tip;
-    if (await rpc.sequenceAt(submitter, high) <= nonce) return undefined;
-    if (await rpc.sequenceAt(submitter, low) > nonce) return null;
-    while (high - low > 1) {
-      const middle = Math.floor((low + high) / 2);
-      if (await rpc.sequenceAt(submitter, middle) > nonce) high = middle; else low = middle;
-    }
-    return high;
-  }
-
   // State at the end of the block before ours and at the end of ours, read with
   // height-pinned queries on every origin. A condition counts only when it
   // holds at both heights, so a change made by another transaction in the same
@@ -364,7 +364,7 @@ export function createXitcoinAdapter({ manifest, rpc, signer, verifySource }) {
       // The block whose committed state first shows our sequence consumed
       // (height-pinned reads on every origin), and in it a transaction
       // carrying our signed content: our bytes or a re-encoding of them.
-      const consumedAt = await sequenceConsumedAt(row.nonce, tip);
+      const consumedAt = await sequenceConsumedAt(rpc, submitter, row.nonce, tip, x.historyBlocks);
       if (consumedAt === undefined) return { action: "pending" }; // not yet at every origin's height
       if (consumedAt === null) return consumedBeforeWindow(row, request, approvals, ours);
       const block = await rpc.block(consumedAt);
@@ -477,7 +477,11 @@ export function createXitcoinAdapter({ manifest, rpc, signer, verifySource }) {
       if (request.deadlineUnix < nowUnix + margin) return defer("approval_expired_awaiting_reissue");
       const route = await routeState();
       try { verifiedDestinationQuorum(request, approvals, [...x.authorizedSigners], nowUnix); }
-      catch { return halt("stored_quorum_invalid"); }
+      catch {
+        // Collected before a signer rotation: given up like an expired approval.
+        return quorumOfReplacedSigners(request, approvals, [...x.authorizedSigners])
+          ? defer("approval_expired_awaiting_reissue") : halt("stored_quorum_invalid");
+      }
       if (!route.usable) return wait("route_paused");
       const amount = BigInt(request.payload.amount);
       if (amount > BigInt(x.maxAmount) || amount > route.maxTransferAmount) return defer("amount_above_transfer_limit");

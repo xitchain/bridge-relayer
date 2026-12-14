@@ -1,4 +1,5 @@
 import { types } from "node:util";
+import { getAddress, recoverAddress } from "ethers";
 import { buildApprovalRequest, verifyApproval } from "./approvals.js";
 
 // Snapshot untrusted in-process inputs without invoking getters, toJSON or proxies.
@@ -77,4 +78,23 @@ export function validateSourceEvidence(value) {
 
 export function decimalOrSafeInteger(value, bits) {
   return decimal(typeof value === "number" && Number.isSafeInteger(value) ? String(value) : value, bits);
+}
+
+// True only for a genuine quorum of another signer set: two or three distinct
+// signers, each signature recovering to its recorded signer over this exact
+// digest, at least one of them no longer authorized. The destination refuses
+// it since the rotation, so it is given up and never sent. Anything else that
+// fails `verifiedDestinationQuorum` stays an integrity failure.
+export function quorumOfReplacedSigners(request, approvals, authorizedSigners) {
+  try {
+    if (buildApprovalRequest(request).digest !== request.digest
+        || !Array.isArray(approvals) || approvals.length < 2 || approvals.length > 3) return false;
+    const recovered = approvals.map(({ signer, digest, signature }) => {
+      const address = getAddress(recoverAddress(request.digest, signature));
+      if (digest !== request.digest || address !== getAddress(signer)) throw new Error();
+      return address;
+    });
+    const current = new Set(authorizedSigners.map((signer) => getAddress(signer)));
+    return new Set(recovered).size === recovered.length && recovered.some((signer) => !current.has(signer));
+  } catch { return false; }
 }

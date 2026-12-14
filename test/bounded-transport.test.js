@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { BoundedJsonRpcClient, TransportError, boundedRequest, createBoundedGetFetch, endpoint, independentEndpoints,
+import { BoundedJsonRpcClient, TRANSPORT_LIMITS, TransportError, boundedRequest, createBoundedGetFetch, endpoint, independentEndpoints,
   parseBoundedJson } from "../src/bounded-transport.js";
 import { CronosRpcQuorum, normalizeReceipt, normalizeTransaction, normalizeBlock, safeQuantity } from "../src/cronos-rpc.js";
 import { CometBftHttpClient, decodeXitcoinOutboundBlock, decodeXitcoinOutboundTransaction } from "../src/network.js";
@@ -67,7 +67,7 @@ test("one overall deadline covers stalled headers and stalled bodies", async () 
   const pending = boundedRequest(url, { timeoutMs: 10_000, signal: outer.signal, fetchImpl: () => new Promise(() => {}) });
   outer.abort();
   await assert.rejects(pending, code("timeout"));
-  for (const options of [{ timeoutMs: 0 }, { timeoutMs: 60_001 }, { maxBytes: 0 }, { maxBytes: 16 * 1024 * 1024 + 1 }]) {
+  for (const options of [{ timeoutMs: 0 }, { timeoutMs: 60_001 }, { maxBytes: 0 }, { maxBytes: TRANSPORT_LIMITS.maxBytes + 1 }]) {
     await assert.rejects(boundedRequest(url, { ...options, fetchImpl: async () => json({}) }), code("invalid_limits"));
   }
   for (const request of [{ method: "PUT" }, { method: "POST" }, { method: "GET", body: "x" }, { method: "POST", body: "x".repeat(131_073) }]) {

@@ -333,7 +333,8 @@ under the same approval:
 
 - when the adapter decides the transfer-scoped wait
   `approval_expired_awaiting_reissue` for a transfer without bytes (its
-  approval is within `minDeadlineMarginSeconds` of, or past, its deadline), or
+  approval is within `minDeadlineMarginSeconds` of, or past, its deadline, or
+  was collected under the signer set before a rotation), or
   when the engine finds the transfer's ledger row `expired`, it records in
   RelayStore (`requestReissue`, conditional on the exact row) the approval
   digest it gives up and the only transaction it holds for it (none, or the
@@ -583,8 +584,9 @@ an origin explicitly cannot serve (a null block or a JSON-RPC error, as from a
 pruned or state-synced provider) makes the search unreachable rather than
 temporarily failing forever; transport failures remain temporary. It requires on every
 origin: an identical log whose topics and data match source burn ID, recipient,
-amount and signer version; a successful receipt containing it; a canonical
-block; and finality depth. The ledger then records `released_elsewhere` with
+amount and signer version; a canonical block; and finality depth. The other
+transaction's receipt is not read: its caller chooses how many other logs it
+carries, and the vault's own log exists only if it succeeded. The ledger then records `released_elsewhere` with
 that transaction and block, RelayStore records `completed` (still referencing
 only our own transaction, or none), and the queue moves on.
 
@@ -1183,14 +1185,16 @@ submitter's manifest, keystore credential and broadcast ledger:
   origin refuses it (`collect_unavailable`, for example before the upgrade),
   when nothing has matured (`nothing_to_collect`), or above the manifest's
   gas, gas price and fee caps or the account balance;
-- the transaction carries `timeout_height` = tip + 30, and its hash, sequence
-  and timeout height are written to `collect-outbound-fees.json` next to the
+- the transaction carries `timeout_height` = tip + 30, and its bytes, hash,
+  sequence and timeout height are written to `collect-outbound-fees.json` next to the
   ledger before it is broadcast;
 - it waits up to 8 minutes for the outcome: included on every origin with
   the account's `acc_seq` event, the consumed sequence is recorded in the
   ledger (`recordAccountTransaction`, at the next nonce only) and the file is
   removed (a message that failed after consuming the sequence is reported as
-  `collect_failed_on_chain`); never included, the sequence unused on every
+  `collect_failed_on_chain`); included under another hash, the transaction
+  that carries our signed content in the block that consumed the sequence
+  settles it the same way; never included, the sequence unused on every
   origin after the timeout height, the file is removed (`dropped`);
   otherwise `collect_outcome_unsettled` stops it with the file kept, and the
   next run settles that transaction before anything else.

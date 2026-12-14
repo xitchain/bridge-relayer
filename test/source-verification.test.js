@@ -143,7 +143,7 @@ test("a plain XTC bank send to the dead or zero address is never accepted as bur
     }));
     const xitcoinWatcher = new XitcoinFinalizedWatcher({ clients, chainId, routeId });
     assert.deepEqual(await xitcoinWatcher.events(100, 100), []);
-    assert.equal(await clients[0].outboundTransfer(bankTxHash, 0), null);
+    assert.equal(await clients[0].outboundTransfer(bankTxHash, 0, sourceRef), null);
 
     const request = buildApprovalRequest({ direction: DIRECTION_OUTBOUND, payload: {
       routeId, chainId: 338, vault: "0x1111111111111111111111111111111111111111",

@@ -40,7 +40,7 @@ route ID; CI regenerates it from the pinned pos-chain commit.
 4. The canonical source reference is the emitted `depositId`, without `0x` and
    in lower case. The emitted `nonce` is the attestation nonce.
 5. Signers approve the Xitcoin attestation digest only after independently
-   checking the finalized receipt, vault address, route, asset and amount.
+   checking the finalized deposit log, vault address, route, asset and amount.
 6. The coordinator submits two distinct approvals to `MsgSubmitAttestation`.
 
 This is attestation protocol v2 (pos-chain `x/bridge/types/attestation.go`,

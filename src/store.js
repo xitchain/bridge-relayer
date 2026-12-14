@@ -168,6 +168,10 @@ export class RelayStore {
     // (counted as refund pending). Without it, and without a refund, such a
     // row is reported as unreviewed by the reconciler.
     if (!columns.has("refund_review")) this.database.exec("ALTER TABLE transfers ADD COLUMN refund_review TEXT");
+    // When the transfer was first observed, never changed by retries: the
+    // reconciler alerts on the oldest unfinished transfer. Null for a row
+    // from before this column (its last update is used instead).
+    if (!columns.has("observed_at")) this.database.exec("ALTER TABLE transfers ADD COLUMN observed_at INTEGER");
     // One record per refunded transfer. A refund transaction may refund
     // several deposits (one vault Released log each); one log never settles
     // two transfers. `log_index` is null only for a refund recorded before
@@ -234,8 +238,8 @@ export class RelayStore {
     const statement = this.database.prepare(`
       INSERT INTO transfers
         (source_chain, source_ref, route_id, state, block_height, block_hash,
-         transaction_hash, event_index, payload, updated_at)
-      VALUES (?, ?, ?, 'observed', ?, ?, ?, ?, ?, ?)
+         transaction_hash, event_index, payload, updated_at, observed_at)
+      VALUES (?, ?, ?, 'observed', ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(source_chain, source_ref) DO UPDATE SET
         block_height = excluded.block_height,
         block_hash = excluded.block_hash,
@@ -254,6 +258,7 @@ export class RelayStore {
       record.transactionHash?.toLowerCase() ?? null,
       record.logIndex ?? record.messageIndex ?? null,
       JSON.stringify(record.payload),
+      now,
       now,
     );
     return this.get(record.sourceChain, record.sourceRef);
