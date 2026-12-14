@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { SigningKey, computeAddress, keccak256 } from "ethers";
 import { evmAddressToBech32 } from "./address.js";
+import { NETWORK } from "./network-identity.js";
 
 // Signed Cosmos SDK transaction carrying exactly one MsgSubmitAttestation for
 // the Xitcoin chain, in the encoding the chain itself produces (gogoproto,
@@ -122,7 +123,7 @@ export function buildXitcoinSignDoc({ messageBytes, publicKey, accountNumber, se
   if (!MESSAGE_TYPES.has(typeUrl)) throw failure();
   const timeout = uint(timeoutHeight);
   if ((typeUrl === MSG_COLLECT_OUTBOUND_FEES) !== (timeout !== 0n)) throw failure();
-  if (chainId !== XITCOIN_TESTNET_CHAIN_ID) throw failure();
+  if (chainId !== NETWORK.xitcoinChainId) throw failure();
   const key = compressedPublicKey(publicKey);
   const gas = uint(gasLimit);
   if (gas === 0n) throw failure();

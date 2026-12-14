@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
 import { Interface, Transaction, getAddress, keccak256 } from "ethers";
-import { DIRECTION_OUTBOUND, XITCOIN_TESTNET_ROUTE_ID } from "./protocol.js";
-import { TESTNET_ROUTE_ID } from "./preflight.js";
+import { DIRECTION_OUTBOUND } from "./protocol.js";
 import { destinationSnapshot, exactFields, decimal, decimalOrSafeInteger, validateSourceEvidence, verifiedDestinationQuorum } from "./destination-validation.js";
+import { NETWORK } from "./network-identity.js";
 
 const vault = new Interface([
   "function release(bytes32 sourceBurnId,address recipient,uint256 amount,uint64 signerSetVersion,uint256 deadline,bytes[] signatures)",
@@ -31,18 +31,18 @@ export function prepareCronosRelease(input) {
     exactFields(tx, ["nonce", "gasLimit", "gasPrice"]);
     exactFields(limits, ["maxGas", "maxGasPrice", "maxFee"]);
     hash(identity.codeHash); hash(state.blockHash);
-    if (identity.chainId !== 338 || state.chainId !== 338
+    if (identity.chainId !== NETWORK.cronosChainId || state.chainId !== NETWORK.cronosChainId
         // Deployment-pinned vault route, never derived from the Xitcoin route label.
-        || identity.routeId !== TESTNET_ROUTE_ID.toLowerCase()
+        || identity.routeId !== NETWORK.routeId
         || state.routeId !== identity.routeId || state.codeHash !== identity.codeHash
         || account(state.vault) !== account(identity.vault)
         || state.paused !== false || state.processed !== false) throw error();
     const p = request.payload;
     exactFields(p, ["chainId", "vault", "sourceBurnId", "recipient", "amount", "signerSetVersion", "deadline",
       ...(Object.hasOwn(p, "routeId") ? ["routeId"] : []), ...(Object.hasOwn(p, "sourceEvidence") ? ["sourceEvidence"] : [])]);
-    if (Object.hasOwn(p, "routeId") && p.routeId !== XITCOIN_TESTNET_ROUTE_ID) throw error();
+    if (Object.hasOwn(p, "routeId") && p.routeId !== NETWORK.routeId) throw error();
     if (Object.hasOwn(p, "sourceEvidence")) validateSourceEvidence(p.sourceEvidence);
-    if (request.direction !== DIRECTION_OUTBOUND || p.chainId !== 338 || account(p.vault) !== account(identity.vault)
+    if (request.direction !== DIRECTION_OUTBOUND || p.chainId !== NETWORK.cronosChainId || account(p.vault) !== account(identity.vault)
         || decimalOrSafeInteger(p.signerSetVersion, 64) !== decimal(state.signerSetVersion, 64)) throw error();
     hash(p.sourceBurnId); account(p.recipient);
     decimal(p.amount, 256); decimalOrSafeInteger(p.signerSetVersion, 64); decimalOrSafeInteger(p.deadline, 256);
@@ -57,7 +57,7 @@ export function prepareCronosRelease(input) {
         || gas * price >= 1n << 256n || gas * price > decimal(limits.maxFee, 256)) throw error();
     const data = vault.encodeFunctionData("release", [p.sourceBurnId, p.recipient, p.amount,
       p.signerSetVersion, p.deadline, quorum.map((a) => a.signature)]);
-    const result = Object.freeze({ chainId: 338, to: account(identity.vault), data,
+    const result = Object.freeze({ chainId: NETWORK.cronosChainId, to: account(identity.vault), data,
       sourceBurnId: p.sourceBurnId, approvalDigest: request.digest, submitter: account(identity.submitter),
       nonce: tx.nonce, gasLimit: tx.gasLimit, gasPrice: tx.gasPrice, codeHash: identity.codeHash,
       routeId: identity.routeId, evidenceBlockHash: state.blockHash,
@@ -73,11 +73,11 @@ export function inspectCronosSignedTransaction(plan, signedHex) {
     if (!plans.has(plan) || typeof signedHex !== "string" || signedHex.length > 32_768
         || !/^0x(?:[0-9a-f]{2})+$/.test(signedHex)) throw error();
     const tx = Transaction.from(signedHex);
-    if (!tx.isSigned() || tx.type !== 0 || tx.chainId !== 338n || tx.serialized !== signedHex
+    if (!tx.isSigned() || tx.type !== 0 || tx.chainId !== NETWORK.cronosChainIdBig || tx.serialized !== signedHex
         || tx.from !== plan.submitter || tx.to !== plan.to || tx.data !== plan.data || tx.value !== 0n
         || BigInt(tx.nonce) !== BigInt(plan.nonce) || tx.gasLimit !== BigInt(plan.gasLimit)
         || tx.gasPrice !== BigInt(plan.gasPrice)) throw error();
-    const result = Object.freeze({ destination: "cronos", chainId: 338,
+    const result = Object.freeze({ destination: "cronos", chainId: NETWORK.cronosChainId,
       transferId: plan.sourceBurnId, approvalDigest: plan.approvalDigest,
       vault: plan.to, codeHash: plan.codeHash, routeId: plan.routeId,
       account: plan.submitter, nonce: plan.nonce, signedHex,
@@ -103,7 +103,7 @@ export function inspectCronosInclusion(plan, signed, input) {
     const value = destinationSnapshot(input);
     exactFields(value, ["chainId", "transactionHash", "blockHash", "canonicalBlockHash", "status", "logs"]);
     hash(value.blockHash); hash(value.canonicalBlockHash);
-    if (value.chainId !== 338 || value.transactionHash !== expected.transactionHash
+    if (value.chainId !== NETWORK.cronosChainId || value.transactionHash !== expected.transactionHash
         || value.blockHash !== value.canonicalBlockHash || !["0x0", "0x1"].includes(value.status)
         || !Array.isArray(value.logs)) throw error();
     if (value.status === "0x0") return Object.freeze({ failed: true, included: true, finalized: false, mayBroadcast: false });

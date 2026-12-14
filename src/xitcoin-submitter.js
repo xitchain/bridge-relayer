@@ -11,7 +11,6 @@ import { CronosRpcQuorum, RpcDisagreement, RpcInvalid } from "./cronos-rpc.js";
 import { boundedCronosProviders } from "./cronos-source.js";
 import { quorumOfReplacedSigners, verifiedDestinationQuorum } from "./destination-validation.js";
 import { runDurableSubmissionCycle, SubmissionUnavailable } from "./durable-broadcast.js";
-import { TESTNET_ROUTE_ID } from "./preflight.js";
 import { DIRECTION_INBOUND, attestationId, attestationPayloadHash } from "./protocol.js";
 import { createEncryptedKeystoreDigestSigner } from "./secure-keystore.js";
 import { createInboundSourceVerifier } from "./source-verification.js";
@@ -19,9 +18,10 @@ import { isRelayStoreBusy } from "./store.js";
 import { validateXitcoinTestnetManifest } from "./submitter-manifest.js";
 import { CronosFinalizedWatcher } from "./watchers.js";
 import { XitcoinRpcDisagreement, XitcoinRpcInvalid, XitcoinRpcQuorum } from "./xitcoin-rpc.js";
-import { XITCOIN_TESTNET_CHAIN_ID, accountOfPublicKey, assembleSimulationTx, assembleTxRaw, buildXitcoinSignDoc, cosmosSignature,
+import { accountOfPublicKey, assembleSimulationTx, assembleTxRaw, buildXitcoinSignDoc, cosmosSignature,
   decodeXitcoinTransaction, encodeSubmitAttestation, sameSignedContent, signedContent, verifyXitcoinSignature } from "./xitcoin-transaction.js";
 import { nodeFetch } from "./node-fetch.js";
+import { NETWORK } from "./network-identity.js";
 
 // Xitcoin testnet (xitcoin-testnet-pq-1) destination adapter for the durable
 // engine: one signed Cosmos transaction carrying MsgSubmitAttestation per
@@ -81,7 +81,7 @@ export function createXitcoinAdapter({ manifest, rpc, signer, verifySource }) {
   const publicKey = signer.compressedPublicKey;
   if (accountOfPublicKey(publicKey) !== x.submitter || evmAddressToBech32(computeAddress(publicKey)) !== x.submitter
       || evmAddressToBech32(signer.signerAddress) !== x.submitter) throw unavailable("submitter_key_mismatch");
-  const submitter = x.submitter, routeId = config.routeId, chainId = XITCOIN_TESTNET_CHAIN_ID;
+  const submitter = x.submitter, routeId = config.routeId, chainId = NETWORK.xitcoinChainId;
   const margin = x.minDeadlineMarginSeconds;
   const maxGas = BigInt(x.maxGas), maxGasPrice = BigInt(x.maxGasPrice), maxFee = BigInt(x.maxFee);
   let accountNumber = null;
@@ -92,9 +92,9 @@ export function createXitcoinAdapter({ manifest, rpc, signer, verifySource }) {
     try {
       const p = request.payload;
       if (transfer.source_chain !== "cronos" || request.direction !== DIRECTION_INBOUND || p.destinationChainId !== chainId
-          || p.routeId !== routeId || p.sourceChainId !== "338") return false;
+          || p.routeId !== routeId || p.sourceChainId !== NETWORK.cronosChainIdText) return false;
       const rebuilt = buildTransferApprovalRequest({ transfer: { ...transfer, state: "finalized" }, routeId,
-        cronosRouteId: TESTNET_ROUTE_ID, cronosChainId: 338, cronosVault: config.cronos.vault, xitcoinChainId: chainId,
+        cronosRouteId: NETWORK.routeId, cronosChainId: NETWORK.cronosChainId, cronosVault: config.cronos.vault, xitcoinChainId: chainId,
         deadlineUnix: request.deadlineUnix });
       return isDeepStrictEqual(request, JSON.parse(JSON.stringify(rebuilt)))
         && approvals.length >= 2 && approvals.length <= 3 && approvals.every((approval) => approval.digest === request.digest);
@@ -147,7 +147,7 @@ export function createXitcoinAdapter({ manifest, rpc, signer, verifySource }) {
       ...rest }) => rest;
     if (routes.some((route) => stable(identity(route)) !== stable(identity(routes[0])))) throw new XitcoinRpcDisagreement();
     const route = routes[0];
-    if (route.sourceChainId !== "338") throw unavailable("route_identity_mismatch");
+    if (route.sourceChainId !== NETWORK.cronosChainIdText) throw unavailable("route_identity_mismatch");
     if (!isDeepStrictEqual(sorted(route.bridgeSigners), sorted(x.authorizedSigners))) throw unavailable("signer_set_mismatch");
     if (route.signerSetVersion !== x.signerSetVersion) throw unavailable("signer_set_version_mismatch");
     return { usable: routes.every((item) => item.enabled && !item.paused), maxTransferAmount: min(routes.map((item) => BigInt(item.maxTransferAmount))) };
@@ -652,7 +652,7 @@ export async function buildXitcoinSubmitterRuntime(manifest, { credentialsDirect
   const cronos = new CronosRpcQuorum({ urls: [...config.cronos.rpcUrls], allowLoopbackHttp: config.cronos.allowLoopbackHttp, fetchImpl });
   await cronos.chainId();
   const cronosWatcher = new CronosFinalizedWatcher({ providers: [...boundedCronosProviders({ urls: [...config.cronos.rpcUrls],
-    allowLoopbackHttp: config.cronos.allowLoopbackHttp, fetchImpl })], vault: config.cronos.vault, routeId: TESTNET_ROUTE_ID,
+    allowLoopbackHttp: config.cronos.allowLoopbackHttp, fetchImpl })], vault: config.cronos.vault, routeId: NETWORK.routeId,
   confirmations: config.cronos.confirmations, maxBatch: 1 });
   let signer;
   try {
@@ -664,7 +664,7 @@ export async function buildXitcoinSubmitterRuntime(manifest, { credentialsDirect
     ledger = makeLedger(config.ledgerPath, xitcoinLedgerBinding(config));
     store = makeStore(config.relayStorePath);
     const adapter = createXitcoinAdapter({ manifest: config, rpc, signer,
-      verifySource: createInboundSourceVerifier({ cronosWatcher, cronosRouteId: TESTNET_ROUTE_ID }) });
+      verifySource: createInboundSourceVerifier({ cronosWatcher, cronosRouteId: NETWORK.routeId }) });
     const owner = randomBytes(16).toString("hex");
     const runOnce = () => runDurableSubmissionCycle({ store, ledger, adapter, owner, nowMs: now(), boundary,
       leaseTtlMs: Math.max(60_000, config.cycleIntervalMs * 6) });

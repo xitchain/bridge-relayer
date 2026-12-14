@@ -9,9 +9,10 @@ import { createEncryptedKeystoreDigestSigner } from "./secure-keystore.js";
 import { validateXitcoinTestnetManifest } from "./submitter-manifest.js";
 import { bech32Bytes, sequenceConsumedAt, xitcoinLedgerBinding } from "./xitcoin-submitter.js";
 import { XitcoinRpcQuorum } from "./xitcoin-rpc.js";
-import { MSG_COLLECT_OUTBOUND_FEES, XITCOIN_TESTNET_CHAIN_ID, accountOfPublicKey, assembleSimulationTx, assembleTxRaw,
+import { MSG_COLLECT_OUTBOUND_FEES, accountOfPublicKey, assembleSimulationTx, assembleTxRaw,
   buildXitcoinSignDoc, cosmosSignature, encodeCollectOutboundFees, sameSignedContent, signedContent, verifyXitcoinSignature } from "./xitcoin-transaction.js";
 import { nodeFetch } from "./node-fetch.js";
+import { NETWORK } from "./network-identity.js";
 
 // Daily payout of the matured outbound commissions (pos-chain #130): one
 // MsgCollectOutboundFees from the Xitcoin submitter account, at most 100
@@ -60,7 +61,7 @@ export function createFeeCollector({ manifest, rpc, signer, ledger, pendingPath,
   const publicKey = signer.compressedPublicKey;
   if (accountOfPublicKey(publicKey) !== x.submitter || evmAddressToBech32(computeAddress(publicKey)) !== x.submitter
       || evmAddressToBech32(signer.signerAddress) !== x.submitter) throw unavailable("submitter_key_mismatch");
-  const submitter = x.submitter, chainId = XITCOIN_TESTNET_CHAIN_ID;
+  const submitter = x.submitter, chainId = NETWORK.xitcoinChainId;
   const maxGas = BigInt(x.maxGas), maxGasPrice = BigInt(x.maxGasPrice), maxFee = BigInt(x.maxFee);
   const message = encodeCollectOutboundFees({ submitter });
 

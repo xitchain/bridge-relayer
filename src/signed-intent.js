@@ -1,6 +1,5 @@
 import { createHash } from "node:crypto";
 import { releaseDigest } from "./protocol.js";
-import { TESTNET_ROUTE_ID } from "./preflight.js";
 import { Interface, Transaction, keccak256 } from "ethers";
 import { requireCronosCustody } from "./cronos-destination.js";
 import { DatabaseSync } from "node:sqlite";
@@ -8,6 +7,7 @@ import { lstatSync } from "node:fs";
 import { userInfo } from "node:os";
 import { PrivateJournalPath } from "./journal-path.js";
 import { validateSubmitterManifest } from "./submitter-manifest.js";
+import { NETWORK } from "./network-identity.js";
 
 const vaultABI = new Interface(["function release(bytes32,address,uint256,uint64,uint256,bytes[])"]);
 const digest = (value) => typeof value === "string" && /^0x[0-9a-f]{64}$/.test(value);
@@ -123,12 +123,12 @@ export class SignedIntentJournal {
           || args[0] !== row.transfer_id || args[2] === 0n || args[3] === 0n || args[4] === 0n
           || args[5].length < 2 || args[5].length > 3
           || args[5].some((signature) => !/^0x[0-9a-f]{128}(1b|1c)$/.test(signature))
-          || releaseDigest({ chainId: 338, vault: row.vault, sourceBurnId: args[0], recipient: args[1],
+          || releaseDigest({ chainId: NETWORK.cronosChainId, vault: row.vault, sourceBurnId: args[0], recipient: args[1],
             amount: args[2], signerSetVersion: args[3], deadline: args[4] }) !== row.approval_digest) throw failure();
       if (!digest(row.transfer_id) || !digest(row.approval_digest) || !["reserved", "uncertain"].includes(row.state)
-          || !tx.isSigned() || tx.type !== 0 || tx.chainId !== 338n || tx.serialized !== row.signed_hex
+          || !tx.isSigned() || tx.type !== 0 || tx.chainId !== NETWORK.cronosChainIdBig || tx.serialized !== row.signed_hex
           || tx.from !== row.account || String(tx.nonce) !== row.nonce || tx.to !== row.vault
-          || !digest(row.code_hash) || row.route_id !== TESTNET_ROUTE_ID.toLowerCase()
+          || !digest(row.code_hash) || row.route_id !== NETWORK.routeId
           || keccak256(row.signed_hex) !== row.transaction_hash
           || `0x${createHash("sha256").update(Buffer.from(row.signed_hex.slice(2), "hex")).digest("hex")}` !== row.transaction_digest) throw failure();
       return Object.freeze({ found: true, state: row.state, transferId: row.transfer_id,

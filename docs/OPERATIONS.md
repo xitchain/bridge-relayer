@@ -497,6 +497,36 @@ the others. On first install it posts the events already listed. `paused()` rema
 paused until `executeResume` after `limitIncreaseDelay`, and the guardian or
 the recovery admin can cancel it meanwhile.
 
+## Network selection
+
+One process serves one network. `XITCOIN_BRIDGE_NETWORK` selects it once, at
+start: `testnet` (also when the variable is absent) or `mainnet`; any other
+value stops the process. The identities are pinned in
+`src/network-identity.js`:
+
+| | testnet | mainnet |
+|---|---|---|
+| manifest and reconciler `mode` | `testnet` | `mainnet` |
+| Cronos chain ID | `338` | `25` |
+| Xitcoin chain ID | `xitcoin-testnet-pq-1` | `xitcoin` |
+| route ID | `0x1e88…c0e7` | `0x06ea…f890` |
+
+Coordinator, signers, submitters, reconciler and fee collector all check their
+configuration, every RPC origin and every ledger against that network, so a
+configuration of the other network is refused. On a mainnet host set the
+variable in a systemd drop-in of every bridge service:
+
+```ini
+[Service]
+Environment=XITCOIN_BRIDGE_NETWORK=mainnet
+```
+
+A mainnet configuration on a service without this line does not start.
+The preflight, the canary plan and the offline vectors remain testnet tools.
+Mainnet has no vault, no genesis and no configuration yet: this release makes
+the code ready and opens nothing. Mentions of the testnet chain IDs in the
+submitter sections below apply to mainnet with the values above.
+
 ## Cronos testnet submitter
 
 - Run it only from a root-owned `testnet` manifest pinned to chain ID `338`,

@@ -10,6 +10,8 @@ STATUS=${XITCOIN_ALERTE_STATUS:-/var/lib/xitcoin-bridge/reconciler/status.json}
 ETAT=${XITCOIN_ALERTE_ETAT:-/var/lib/xitcoin-bridge/alerte/etat}
 VUS=${XITCOIN_ALERTE_VUS:-/var/lib/xitcoin-bridge/alerte/evenements-vus}
 URL=$(cat "${XITCOIN_ALERTE_URL_FILE:-/etc/xitcoin-bridge/alerte-discord.url}")
+# Nom du pont dans les messages : « Pont testnet » par défaut.
+PONT=${XITCOIN_ALERTE_PONT:-testnet}
 EXPLORATEUR=${XITCOIN_ALERTE_EXPLORATEUR:-https://explorer.cronos.org/testnet/tx/}
 # Dossier des signaux déjà envoyés, et services à surveiller.
 SIGNAUX=${XITCOIN_ALERTE_SIGNAUX:-/var/lib/xitcoin-bridge/alerte/signaux}
@@ -41,7 +43,7 @@ if [ -r "$STATUS" ]; then
   | while IFS="$(printf '\t')" read -r id gravite nom bloc tx details; do
       grep -qxF "$id" "$VUS" && continue
       case "$gravite" in critical) icone="🚨";; *) icone="ℹ️";; esac
-      envoyer "$icone Coffre Cronos testnet : $nom au bloc $bloc. $details ${EXPLORATEUR}$tx" || break
+      envoyer "$icone Coffre Cronos $PONT : $nom au bloc $bloc. $details ${EXPLORATEUR}$tx" || break
       echo "$id" >> "$VUS"
     done
   # Garder les 500 derniers identifiants.
@@ -66,13 +68,13 @@ if [ "$statut" != arrete ]; then
     case "$sens" in cronos) trajet="Cronos vers Xitchain";; *) trajet="Xitchain vers Cronos";; esac
     attente=$(jq -r --arg s "$sens" '[(.stalled // [])[] | select(.source == $s)][0] // empty | "\(.count) \(.oldestSeconds)"' "$STATUS")
     if [ -n "$attente" ]; then
-      signal "attente-$sens" actif "🚨 Pont testnet : transfert bloqué de $trajet. ${attente% *} en attente, le plus ancien depuis $((${attente#* } / 60)) minutes." ""
+      signal "attente-$sens" actif "🚨 Pont $PONT : transfert bloqué de $trajet. ${attente% *} en attente, le plus ancien depuis $((${attente#* } / 60)) minutes." ""
     elif [ "$(jq -r '.report.status // ""' "$STATUS")" != "" ]; then
-      signal "attente-$sens" calme "" "✅ Pont testnet : plus aucun transfert bloqué de $trajet."
+      signal "attente-$sens" calme "" "✅ Pont $PONT : plus aucun transfert bloqué de $trajet."
     fi
   done
   aveugle=$(jq -r 'if .vaultEventsBlind == true then "actif" else "calme" end' "$STATUS")
-  signal evenements-illisibles "$aveugle" "🚨 Pont testnet : les événements du coffre Cronos ne sont plus lisibles." "✅ Pont testnet : les événements du coffre Cronos sont de nouveau lisibles."
+  signal evenements-illisibles "$aveugle" "🚨 Pont $PONT : les événements du coffre Cronos ne sont plus lisibles." "✅ Pont $PONT : les événements du coffre Cronos sont de nouveau lisibles."
 fi
 
 # Services arrêtés depuis plus longtemps qu'un versement quotidien.
@@ -82,11 +84,11 @@ if command -v systemctl >/dev/null 2>&1; then
     [ "$(systemctl show -p LoadState --value "$service" 2>/dev/null || true)" = loaded ] || continue
     etat_service=$(systemctl is-active "$service" 2>/dev/null || true)
     case "$etat_service" in
-      active) rm -f "$SIGNAUX/depuis-$service"; signal "arret-$service" calme "" "✅ Pont testnet : le service $service fonctionne de nouveau.";;
+      active) rm -f "$SIGNAUX/depuis-$service"; signal "arret-$service" calme "" "✅ Pont $PONT : le service $service fonctionne de nouveau.";;
       inactive|failed|activating|deactivating)
         [ -e "$SIGNAUX/depuis-$service" ] || echo "$maintenant" > "$SIGNAUX/depuis-$service"
         [ $((maintenant - $(cat "$SIGNAUX/depuis-$service"))) -ge "$ARRET_MAX" ] \
-          && signal "arret-$service" actif "🚨 Pont testnet : le service $service est arrêté." "";;
+          && signal "arret-$service" actif "🚨 Pont $PONT : le service $service est arrêté." "";;
     esac
   done
 fi
@@ -96,9 +98,9 @@ avant=$(cat "$ETAT" 2>/dev/null || echo ok)
 
 xtc() { case "$1" in ''|*[!0-9]*) echo "$1";; *) awk -v v="$1" 'BEGIN{printf "%.4f", v/1e18}';; esac; }
 case "$statut" in
-  ok) texte="✅ Pont testnet : tout est revenu en ordre. Coffre Cronos $(xtc "$coffre") XTC = Xitchain $(xtc "$chaine") XTC.";;
-  arrete) texte="⚠️ Pont testnet : le contrôle du coffre ne répond plus depuis plus de 5 minutes.";;
-  *) texte="🚨 Pont testnet : écart détecté ($statut). Coffre Cronos $(xtc "$coffre") XTC, Xitchain $(xtc "$chaine") XTC, écart $(xtc "$ecart") XTC.";;
+  ok) texte="✅ Pont $PONT : tout est revenu en ordre. Coffre Cronos $(xtc "$coffre") XTC = Xitchain $(xtc "$chaine") XTC.";;
+  arrete) texte="⚠️ Pont $PONT : le contrôle du coffre ne répond plus depuis plus de 5 minutes.";;
+  *) texte="🚨 Pont $PONT : écart détecté ($statut). Coffre Cronos $(xtc "$coffre") XTC, Xitchain $(xtc "$chaine") XTC, écart $(xtc "$ecart") XTC.";;
 esac
 envoyer "$texte"
 echo "$statut" > "$ETAT"

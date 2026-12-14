@@ -2,8 +2,7 @@ import { constants as fsConstants } from "node:fs";
 import { open as openDefault } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 
-import { XITCOIN_TESTNET_ROUTE_ID, normalizeBytes32 } from "./protocol.js";
-import { TESTNET_ROUTE_ID } from "./preflight.js";
+import { normalizeBytes32 } from "./protocol.js";
 import { connectBoundedCronosProviders } from "./cronos-source.js";
 import {
   connectXitcoinClients,
@@ -19,6 +18,7 @@ import { createSignerPolicy } from "./signer-service.js";
 import { createSecureSignerHandler, createSecureSignerService, startLoopbackSignerServer } from "./signer-runtime.js";
 import { createCanonicalSourceVerifier } from "./source-verification.js";
 import { CronosFinalizedWatcher, XitcoinFinalizedWatcher } from "./watchers.js";
+import { NETWORK } from "./network-identity.js";
 
 const MAXIMUM_CONFIG_BYTES = 65_536;
 
@@ -68,11 +68,11 @@ export function validateSignerConfig(input) {
   const identity = text(config.identity, "signer identity");
   if (!/^signer-[123]$/.test(identity)) throw new Error("signer identity is not canonical");
   const routeId = text(policy.routeId, "route ID");
-  if (routeId !== XITCOIN_TESTNET_ROUTE_ID) throw new Error("testnet route ID is not canonical");
+  if (routeId !== NETWORK.routeId) throw new Error("route ID is not the route of this network");
   const pinnedCronosRouteId = normalizeBytes32(policy.cronosRouteId);
-  if (pinnedCronosRouteId !== TESTNET_ROUTE_ID.toLowerCase()) throw new Error("Cronos testnet route ID is not canonical");
+  if (pinnedCronosRouteId !== NETWORK.routeId) throw new Error("Cronos route ID is not the route of this network");
   const cronosChainId = integer(policy.cronosChainId, "Cronos chain ID");
-  if (cronosChainId !== 338) throw new Error("Cronos Testnet chain ID must be 338");
+  if (cronosChainId !== NETWORK.cronosChainId) throw new Error("Cronos chain ID is not the one of this network");
   const normalized = {
     version: 1,
     releaseCommit,
@@ -106,7 +106,7 @@ export function validateSignerConfig(input) {
       allowLoopbackHttp: xitcoin.allowLoopbackHttp === true,
     },
   };
-  if (normalized.xitcoin.chainId !== "xitcoin-testnet-pq-1") throw new Error("Xitcoin Testnet chain ID is not canonical");
+  if (normalized.xitcoin.chainId !== NETWORK.xitcoinChainId) throw new Error("Xitcoin chain ID is not the one of this network");
   if (normalized.xitcoin.restUrls.length !== normalized.xitcoin.rpcUrls.length || normalized.xitcoin.rpcUrls.length > 4) {
     throw new Error("Xitcoin REST URLs must pair with the RPC URLs (two to four origins)");
   }

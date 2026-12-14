@@ -36,7 +36,7 @@ test("a retirement verifier needs both bounded quorum transports and accepts onl
   assert.equal(typeof createApprovalRetirementVerifier(options), "function");
   assert.throws(() => createApprovalRetirementVerifier({ ...options, cronos: {} }), /quorum/);
   assert.throws(() => createApprovalRetirementVerifier({ ...options, xitcoin: {} }), /quorum/);
-  assert.throws(() => createApprovalRetirementVerifier({ ...options, cronosChainId: 25 }), /testnet/);
+  assert.throws(() => createApprovalRetirementVerifier({ ...options, cronosChainId: 25 }), /destination of this network/);
   for (const cronosConfirmations of [0, 10_001, 2.5]) assert.throws(() => createApprovalRetirementVerifier({ ...options, cronosConfirmations }), /confirmations/);
   assert.deepEqual({ ...retirementEvidence({ retired: true, destination: "cronos", height: 4, blockTime: 11 }, 10) },
     { destination: "cronos", height: 4, blockTime: 11 });

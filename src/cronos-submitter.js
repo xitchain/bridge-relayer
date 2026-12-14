@@ -11,7 +11,6 @@ import { CronosRpcQuorum, RpcDisagreement, RpcInvalid, data as returnData, norma
 import { verifiedDestinationQuorum } from "./destination-validation.js";
 import { runDurableSubmissionCycle, SubmissionUnavailable } from "./durable-broadcast.js";
 import { CometBftHttpClient, decodeXitcoinOutboundBlock, decodeXitcoinOutboundTransaction } from "./network.js";
-import { TESTNET_ROUTE_ID } from "./preflight.js";
 import { DIRECTION_OUTBOUND } from "./protocol.js";
 import { createEncryptedKeystoreDigestSigner } from "./secure-keystore.js";
 import { createOutboundSourceVerifier } from "./source-verification.js";
@@ -20,6 +19,7 @@ import { validateCronosTestnetManifest } from "./submitter-manifest.js";
 import { releaseRevertOutcome } from "./vault-abi.js";
 import { XitcoinFinalizedWatcher } from "./watchers.js";
 import { nodeFetch } from "./node-fetch.js";
+import { NETWORK } from "./network-identity.js";
 
 // Cronos testnet (chain ID 338) destination adapter for the durable engine.
 // Every decision comes from bounded reads that must agree across independent
@@ -115,11 +115,11 @@ export function createCronosAdapter({ manifest, rpc, signer, verifySource }) {
     versionMatches = (version) => String(version) === cronos.signerSetVersion) {
     try {
       if (transfer.source_chain !== "xitcoin" || request.direction !== DIRECTION_OUTBOUND
-          || request.payload.chainId !== 338 || getAddress(request.payload.vault) !== vault
+          || request.payload.chainId !== NETWORK.cronosChainId || getAddress(request.payload.vault) !== vault
           || request.payload.routeId !== config.routeId
           || !versionMatches(request.payload.signerSetVersion)) return false;
       const rebuilt = buildTransferApprovalRequest({ transfer: { ...transfer, state: "finalized" }, routeId: config.routeId,
-        cronosRouteId: TESTNET_ROUTE_ID, cronosChainId: 338, cronosVault: vault,
+        cronosRouteId: NETWORK.routeId, cronosChainId: NETWORK.cronosChainId, cronosVault: vault,
         signerSetVersion: request.payload.signerSetVersion, deadlineUnix: request.deadlineUnix });
       return isDeepStrictEqual(request, JSON.parse(JSON.stringify(rebuilt)))
         && approvals.length >= 2 && approvals.length <= 3 && approvals.every((approval) => approval.digest === request.digest);
@@ -326,7 +326,7 @@ export function createCronosAdapter({ manifest, rpc, signer, verifySource }) {
 
   function parseStored(row) {
     const tx = Transaction.from(row.signedHex);
-    if (tx.serialized !== row.signedHex || !tx.isSigned() || tx.type !== 0 || tx.chainId !== 338n || tx.from !== submitter
+    if (tx.serialized !== row.signedHex || !tx.isSigned() || tx.type !== 0 || tx.chainId !== NETWORK.cronosChainIdBig || tx.from !== submitter
         || tx.to !== vault || tx.value !== 0n || tx.nonce !== row.nonce || tx.gasLimit > gasLimit || tx.gasPrice > maxGasPrice
         || tx.gasLimit * tx.gasPrice > maxFee || keccak256(row.signedHex) !== row.transactionHash) throw unavailable("stored_transaction_mismatch");
     return tx;
@@ -336,8 +336,8 @@ export function createCronosAdapter({ manifest, rpc, signer, verifySource }) {
     return observed.hash === keccak256(tx.serialized) && observed.from === tx.from.toLowerCase()
       && observed.to === tx.to.toLowerCase() && observed.input === tx.data.toLowerCase() && observed.nonce === tx.nonce
       && observed.value === "0" && observed.gas === tx.gasLimit.toString() && observed.gasPrice === tx.gasPrice.toString()
-      && observed.type === 0 && [null, "338"].includes(observed.chainId)
-      && observed.v === (338n * 2n + 35n + BigInt(tx.signature.yParity)).toString()
+      && observed.type === 0 && [null, NETWORK.cronosChainIdText].includes(observed.chainId)
+      && observed.v === (NETWORK.cronosChainIdBig * 2n + 35n + BigInt(tx.signature.yParity)).toString()
       && observed.r === BigInt(tx.signature.r).toString() && observed.s === BigInt(tx.signature.s).toString();
   }
 
@@ -435,13 +435,13 @@ export function createCronosAdapter({ manifest, rpc, signer, verifySource }) {
       let plan, custody;
       try {
         plan = prepareCronosRelease({ request, approvals, authorizedSigners: [...cronos.authorizedSigners], nowUnix,
-          identity: { chainId: 338, vault, codeHash: cronos.vaultCodeHash, routeId: cronos.cronosRouteId, submitter },
-          state: { chainId: 338, vault, codeHash: cronos.vaultCodeHash, routeId: cronos.cronosRouteId, paused: false,
+          identity: { chainId: NETWORK.cronosChainId, vault, codeHash: cronos.vaultCodeHash, routeId: cronos.cronosRouteId, submitter },
+          state: { chainId: NETWORK.cronosChainId, vault, codeHash: cronos.vaultCodeHash, routeId: cronos.cronosRouteId, paused: false,
             processed: false, signerSetVersion: cronos.signerSetVersion, blockHash: context.blockHash },
           transaction: { nonce: String(nonces.latest), gasLimit: cronos.gasLimit, gasPrice: context.gasPrice },
           limits: { maxGas: cronos.gasLimit, maxGasPrice: cronos.maxGasPrice, maxFee: cronos.maxFee } });
       } catch { throw unavailable("release_plan_rejected"); }
-      const tx = Transaction.from({ type: 0, chainId: 338, to: plan.to, data: plan.data, value: 0,
+      const tx = Transaction.from({ type: 0, chainId: NETWORK.cronosChainId, to: plan.to, data: plan.data, value: 0,
         nonce: Number(plan.nonce), gasLimit: plan.gasLimit, gasPrice: plan.gasPrice });
       try {
         tx.signature = Signature.from(await signer.signDigest(tx.unsignedHash));
@@ -654,7 +654,7 @@ export function createCronosAdapter({ manifest, rpc, signer, verifySource }) {
 
 export function cronosLedgerBinding(manifest) {
   const config = validateCronosTestnetManifest(manifest);
-  return Object.freeze({ destination: "cronos", chainId: "338", routeId: config.routeId, target: config.cronos.vault,
+  return Object.freeze({ destination: "cronos", chainId: NETWORK.cronosChainIdText, routeId: config.routeId, target: config.cronos.vault,
     targetIdentity: config.cronos.vaultCodeHash, account: config.cronos.submitter });
 }
 

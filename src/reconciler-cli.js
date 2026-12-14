@@ -7,6 +7,7 @@ import { connectReconciliationSource } from "./reconciler-sources.js";
 import { CronosRpcQuorum } from "./cronos-rpc.js";
 import { createVaultEventWatcher } from "./vault-events.js";
 import { dirname, join } from "node:path";
+import { NETWORK } from "./network-identity.js";
 
 const HEX32 = /^0x[0-9a-fA-F]{64}$/;
 const ADDRESS = /^0x[0-9a-fA-F]{40}$/;
@@ -20,7 +21,7 @@ export function loadReconcilerConfig(path) {
   const config = JSON.parse(readFileSync(path, "utf8"));
   const allowed = ["version", "mode", "storePath", "statusPath", "intervalSeconds", "reconcilerMode", "deficitRounds", "blindRounds", "stalledAfterSeconds", "tolerance", "cronos", "xitcoin", "vaultEventsPath"];
   for (const key of Object.keys(config)) if (!allowed.includes(key)) throw new Error(`unknown reconciler config field: ${key}`);
-  if (config.version !== 1 || !["testnet", "mainnet"].includes(config.mode)) throw new Error("reconciler config version or mode is invalid");
+  if (config.version !== 1 || config.mode !== NETWORK.mode) throw new Error("reconciler config version or mode is invalid");
   if (!RECONCILER_MODES.includes(config.reconcilerMode)) throw new Error("reconciler mode is invalid");
   if (config.reconcilerMode === "request_pause") throw new Error("request_pause needs a guardian hook, which this service does not provide");
   const { cronos, xitcoin } = config;

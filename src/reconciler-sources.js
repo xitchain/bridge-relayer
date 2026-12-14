@@ -1,11 +1,11 @@
 import { AbiCoder, Interface, getAddress, keccak256 } from "ethers";
 
 import { CronosRpcQuorum, RpcInvalid } from "./cronos-rpc.js";
-import { XITCOIN_TESTNET_ROUTE_ID } from "./protocol.js";
 import { inFlightFromStore } from "./reconciler.js";
 import { RelayStore, openRelayStoreReadOnly } from "./store.js";
 import { XitcoinRpcQuorum } from "./xitcoin-rpc.js";
 import { nodeFetch } from "./node-fetch.js";
+import { NETWORK } from "./network-identity.js";
 
 // Read-only chain readers behind ReconciliationSource (src/reconciler.js).
 // They hold no key, build no transaction and send nothing. Every value is read
@@ -136,9 +136,9 @@ export function createCronosVaultReader({ rpc, vault, vaultCodeHash, confirmatio
   });
 }
 
-export function createXitcoinBridgeReader({ rpc, routeId = XITCOIN_TESTNET_ROUTE_ID }) {
+export function createXitcoinBridgeReader({ rpc, routeId = NETWORK.routeId }) {
   if (!(rpc instanceof XitcoinRpcQuorum)) throw new Error("a bounded Xitcoin quorum transport is required");
-  if (routeId !== XITCOIN_TESTNET_ROUTE_ID) throw new Error("Xitcoin route is not the pinned testnet route");
+  if (routeId !== NETWORK.routeId) throw new Error("Xitcoin route is not the route of this network");
   return Object.freeze({
     async chainOutstanding() {
       try {

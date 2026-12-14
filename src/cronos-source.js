@@ -1,6 +1,7 @@
 import { BoundedJsonRpcClient, TransportError, independentEndpoints } from "./bounded-transport.js";
-import { CRONOS_TESTNET_CHAIN_ID, CronosRpcQuorum, RpcInvalid, normalizeBlock, normalizeLog, safeQuantity } from "./cronos-rpc.js";
+import { CronosRpcQuorum, RpcInvalid, normalizeBlock, normalizeLog, safeQuantity } from "./cronos-rpc.js";
 import { nodeFetch } from "./node-fetch.js";
+import { NETWORK } from "./network-identity.js";
 
 // Read-only Cronos providers for CronosFinalizedWatcher over the bounded
 // JSON-RPC transport: one per independent origin, exposing only the three reads
@@ -60,7 +61,7 @@ export function boundedCronosProviders({ urls, allowLoopbackHttp = false, timeou
 // mainnet rejected), then every read goes through the bounded transport.
 export async function connectBoundedCronosProviders({ urls, chainId, allowLoopbackHttp = false, timeoutMs = 10_000,
   maxBytes = 2 * 1024 * 1024, fetchImpl = nodeFetch }) {
-  if (BigInt(chainId ?? 0) !== CRONOS_TESTNET_CHAIN_ID) throw new Error("unexpected Cronos chain ID");
+  if (BigInt(chainId ?? 0) !== NETWORK.cronosChainIdBig) throw new Error("unexpected Cronos chain ID");
   await new CronosRpcQuorum({ urls, allowLoopbackHttp, timeoutMs, maxBytes, fetchImpl }).chainId();
   return [...boundedCronosProviders({ urls, allowLoopbackHttp, timeoutMs, maxBytes, fetchImpl })];
 }

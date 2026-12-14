@@ -95,12 +95,13 @@ The public destination submitters use strict root-owned manifests, immutable
 release binding and offline checks for `xitcoin` and `cronos`. `disabled` is the
 default for both. An explicit `testnet` manifest enables the
 [Cronos testnet submitter](docs/SUBMITTERS.md#cronos-testnet-submitter) for
-Cronos EVM Testnet chain ID `338` only (mainnet `25` is rejected): pinned vault
+Cronos EVM Testnet chain ID `338` only (mainnet `25` needs a process started for
+the mainnet, see [network selection](docs/OPERATIONS.md#network-selection)): pinned vault
 code, route, signer set, account and fee caps; bounded independent RPC reads;
 Xitcoin source finality; and receipt, `Released` event and transaction-input
 verification with finality depth. Another explicit `testnet` manifest enables
 the [Xitcoin testnet submitter](docs/SUBMITTERS.md#xitcoin-testnet-submitter)
-for chain ID `xitcoin-testnet-pq-1` only (mainnet `xitcoin` is rejected): one
+for chain ID `xitcoin-testnet-pq-1` only (same rule for mainnet `xitcoin`): one
 signed SIGN_MODE_DIRECT eth_secp256k1 transaction carrying
 `MsgSubmitAttestation` per Cronos deposit, encoded exactly as the chain's own
 Go code encodes it, with the stored route ID, sequence ownership, gas from
