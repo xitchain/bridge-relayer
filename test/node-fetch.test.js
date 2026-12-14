@@ -42,3 +42,14 @@ test("node fetch stops on abort", async () => {
     await assert.rejects(pending, { name: "AbortError" });
   } finally { server.closeAllConnections(); server.close(); }
 });
+
+test("node fetch opens a new connection for every request", async () => {
+  let connections = 0;
+  const server = await serve((req, res) => { res.end("ok"); });
+  server.on("connection", () => { connections += 1; });
+  try {
+    const url = `http://127.0.0.1:${server.address().port}/`;
+    for (let i = 0; i < 3; i += 1) assert.equal(await (await nodeFetch(url)).text(), "ok");
+    assert.equal(connections, 3);
+  } finally { server.closeAllConnections(); server.close(); }
+});

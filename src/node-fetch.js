@@ -6,7 +6,10 @@ import { Readable } from "node:stream";
 // built-in fetch (undici) compiles its HTTP parser to WebAssembly, which
 // `node --jitless` does not provide; the services run with --jitless and
 // MemoryDenyWriteExecute=true. Redirects are never followed: a 3xx is returned
-// as such and rejected by the callers. No compression is requested.
+// as such and rejected by the callers. No compression is requested. Every
+// request opens its own connection: a pooled one may have been closed by the
+// server while the keystore was being decrypted (about 50 s with --jitless),
+// and the next request on it would fail.
 export function nodeFetch(input, { method = "GET", body, headers = {}, signal } = {}) {
   return new Promise((resolve, reject) => {
     let url;
@@ -17,7 +20,7 @@ export function nodeFetch(input, { method = "GET", body, headers = {}, signal } 
     const payload = body === undefined || body === null ? null : Buffer.from(String(body), "utf8");
     const outgoing = { ...headers, "accept-encoding": "identity" };
     if (payload) outgoing["content-length"] = String(payload.byteLength);
-    const req = send(url, { method, headers: outgoing }, (res) => {
+    const req = send(url, { method, headers: outgoing, agent: false }, (res) => {
       const values = res.headers;
       resolve({
         status: res.statusCode,
