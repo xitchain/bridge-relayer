@@ -7,7 +7,8 @@ Status of this release:
   `xitcoin-testnet-pq-1` enables the transaction-capable submitter described in
   [Xitcoin testnet submitter](#xitcoin-testnet-submitter). Xitcoin mainnet
   (chain ID `xitcoin`) is rejected by the manifest, the CometBFT identity check,
-  the transaction builder and the ledger binding. It relies on the typed bridge
+  the transaction builder and the ledger binding unless the process serves
+  the mainnet ([network selection](OPERATIONS.md#network-selection)). It relies on the typed bridge
   queries of pos-chain `xitcoin-security-hardening-v2`, which is not deployed
   on testnet yet: before that upgrade the attestation query does not exist and
   the submitter cannot pass its first cycle.
@@ -16,7 +17,8 @@ Status of this release:
   `338`) enables the transaction-capable submitter described in
   [Cronos testnet submitter](#cronos-testnet-submitter). Cronos mainnet (chain
   ID `25`) is rejected by the manifest, the RPC identity check, the release
-  plan and the ledger binding.
+  plan and the ledger binding unless the process serves
+  the mainnet ([network selection](OPERATIONS.md#network-selection)).
 
 A successful `check` is offline only and always reports `ready: false` and
 `submissions: 0`. Nothing in this repository deploys, provisions, enables or

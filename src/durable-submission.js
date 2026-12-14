@@ -4,9 +4,9 @@ import { BroadcastIntentJournal } from "./broadcast-intent.js";
 import { SignedIntentJournal } from "./signed-intent.js";
 import { prepareCronosRelease, inspectCronosSignedTransaction } from "./cronos-destination.js";
 import { buildTransferApprovalRequest } from "./coordinator.js";
-import { TESTNET_ROUTE_ID } from "./preflight.js";
 import { destinationSnapshot, exactFields } from "./destination-validation.js";
 import { validateSubmitterManifest } from "./submitter-manifest.js";
+import { NETWORK } from "./network-identity.js";
 
 // Offline integration only. Reserve custody first, digest journal second. A crash
 // between commits can leave extra blocking custody, never broadcast permission.
@@ -30,7 +30,7 @@ export function reserveStoredCronosIntent(input) {
     if (transfer.state !== "approved" || transfer.destination_ref !== null) throw new Error();
     const request = destinationSnapshot(store.approvalRequest("xitcoin", sourceRef));
     const rebuilt = buildTransferApprovalRequest({ transfer: { ...transfer, state: "finalized" },
-      routeId: config.routeId, cronosRouteId: TESTNET_ROUTE_ID, cronosChainId: config.cronosChainId,
+      routeId: config.routeId, cronosRouteId: NETWORK.routeId, cronosChainId: config.cronosChainId,
       cronosVault: supplied.identity.vault, signerSetVersion: request.payload.signerSetVersion,
       deadlineUnix: request.deadlineUnix });
     if (!isDeepStrictEqual(request, rebuilt)) throw new Error();

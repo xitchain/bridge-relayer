@@ -2,9 +2,10 @@ import { createHash } from "node:crypto";
 import { types } from "node:util";
 import { getAddress } from "ethers";
 import { TransportError, boundedRequest, endpoint, parseBoundedJson, TRANSPORT_LIMITS, XITCOIN_RESPONSE_BYTES } from "./bounded-transport.js";
-import { ETH_SECP256K1_PUBKEY, FEE_DENOM, XITCOIN_MAINNET_CHAIN_ID, XITCOIN_TESTNET_CHAIN_ID, decodeSimulateCollect, decodeSimulateGasUsed,
+import { ETH_SECP256K1_PUBKEY, FEE_DENOM, XITCOIN_MAINNET_CHAIN_ID, decodeSimulateCollect, decodeSimulateGasUsed,
   encodeSimulateRequest } from "./xitcoin-transaction.js";
 import { nodeFetch } from "./node-fetch.js";
+import { NETWORK } from "./network-identity.js";
 
 // Independent Xitcoin origins. Each origin is one node operator's CometBFT RPC
 // (JSON-RPC over POST) and Cosmos SDK REST API. Every read is bounded by the
@@ -412,13 +413,13 @@ export class XitcoinRpcQuorum {
   // ---- CometBFT ----
   statuses() { return this.each((origin) => origin.comet.call("status", {}), normalizeStatus); }
 
-  // Chain identity on every origin; never a catching-up node. Xitcoin mainnet
-  // is rejected in this release.
+  // Chain identity on every origin; never a catching-up node. Only
+  // the Xitcoin chain of this process's network is accepted.
   async chainId() {
     const statuses = await this.statuses();
-    if (statuses.some((status) => status.chainId !== XITCOIN_TESTNET_CHAIN_ID)) {
+    if (statuses.some((status) => status.chainId !== NETWORK.xitcoinChainId)) {
       const error = new Error("unexpected Xitcoin chain");
-      error.code = statuses.some((status) => status.chainId === XITCOIN_MAINNET_CHAIN_ID) ? "xitcoin_mainnet_rejected" : "unexpected_chain_id";
+      error.code = NETWORK.mode !== "mainnet" && statuses.some((status) => status.chainId === XITCOIN_MAINNET_CHAIN_ID) ? "xitcoin_mainnet_rejected" : "unexpected_chain_id";
       throw error;
     }
     if (statuses.some((status) => status.catchingUp)) throw new XitcoinRpcDisagreement();
@@ -427,9 +428,9 @@ export class XitcoinRpcQuorum {
 
   async chainIdMajority() {
     const answers = await this.settled((origin) => origin.comet.call("status", {}), normalizeStatus);
-    if (answers.some((answer) => answer.ok && answer.value.chainId !== XITCOIN_TESTNET_CHAIN_ID)) {
+    if (answers.some((answer) => answer.ok && answer.value.chainId !== NETWORK.xitcoinChainId)) {
       const error = new Error("unexpected Xitcoin chain");
-      error.code = answers.some((answer) => answer.ok && answer.value.chainId === XITCOIN_MAINNET_CHAIN_ID)
+      error.code = NETWORK.mode !== "mainnet" && answers.some((answer) => answer.ok && answer.value.chainId === XITCOIN_MAINNET_CHAIN_ID)
         ? "xitcoin_mainnet_rejected" : "unexpected_chain_id";
       throw error;
     }
@@ -445,7 +446,7 @@ export class XitcoinRpcQuorum {
     if (!Number.isSafeInteger(height) || height < 1) throw invalid();
     const block = await this.agree((origin) => origin.comet.call("block", { height: String(height) }),
       (value) => normalizeBlock(value, height));
-    if (block.chainId !== XITCOIN_TESTNET_CHAIN_ID) throw invalid();
+    if (block.chainId !== NETWORK.xitcoinChainId) throw invalid();
     return block;
   }
 

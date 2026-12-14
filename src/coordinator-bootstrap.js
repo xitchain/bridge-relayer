@@ -10,11 +10,11 @@ import { XitcoinRpcQuorum } from "./xitcoin-rpc.js";
 import { createCredentialedSignerClients } from "./coordinator-transport.js";
 import { connectBoundedCronosProviders } from "./cronos-source.js";
 import { connectXitcoinClients, decodeXitcoinOutboundBlock, decodeXitcoinOutboundTransaction } from "./network.js";
-import { TESTNET_ROUTE_ID } from "./preflight.js";
-import { XITCOIN_TESTNET_ROUTE_ID, normalizeBytes32, validateRouteId } from "./protocol.js";
+import { normalizeBytes32, validateRouteId } from "./protocol.js";
 import { verifyPinnedRelease } from "./release.js";
 import { RelayStore } from "./store.js";
 import { CronosFinalizedWatcher, XitcoinFinalizedWatcher } from "./watchers.js";
+import { NETWORK } from "./network-identity.js";
 
 const MAXIMUM_CONFIG_BYTES = 65_536;
 const RELEASE = /^[0-9a-f]{40}$/;
@@ -59,17 +59,17 @@ export function validateCoordinatorConfig(input) {
   if (!RELEASE.test(releaseCommit)) throw new Error("release commit is invalid");
   const policy = keys(object(config.policy, "policy"), ["routeId", "cronosRouteId", "cronosChainId", "cronosVault", "signerSetVersion", "maximumAmount"], "policy");
   const routeId = validateRouteId(policy.routeId);
-  if (routeId !== XITCOIN_TESTNET_ROUTE_ID) throw new Error("testnet route is not canonical");
+  if (routeId !== NETWORK.routeId) throw new Error("route is not the route of this network");
   const cronosRouteId = normalizeBytes32(policy.cronosRouteId);
-  if (cronosRouteId !== TESTNET_ROUTE_ID.toLowerCase()) throw new Error("Cronos route is not canonical");
+  if (cronosRouteId !== NETWORK.routeId) throw new Error("Cronos route is not canonical");
   const cronosChainId = integer(policy.cronosChainId, "Cronos chain ID");
-  if (cronosChainId !== 338) throw new Error("Cronos chain ID is not testnet");
+  if (cronosChainId !== NETWORK.cronosChainId) throw new Error("Cronos chain ID is not the one of this network");
   // The signers' amount ceiling (their policy.maximumAmount): the coordinator
   // applies the signers' policy before it asks them (coordinator.js).
   const maximumAmount = text(policy.maximumAmount, "maximum amount");
   if (!/^[1-9][0-9]{0,77}$/.test(maximumAmount)) throw new Error("maximum amount is invalid");
   const xitcoin = keys(object(config.xitcoin, "Xitcoin config"), ["rpcUrls", "restUrls", "chainId", "safetyLag", "maxBatch", "allowLoopbackHttp"], "Xitcoin config");
-  if (xitcoin.chainId !== "xitcoin-testnet-pq-1") throw new Error("Xitcoin chain ID is not testnet");
+  if (xitcoin.chainId !== NETWORK.xitcoinChainId) throw new Error("Xitcoin chain ID is not the one of this network");
   const signers = Array.isArray(config.signers) ? config.signers.map((signer) => ({ identity: text(signer?.identity, "signer identity"), url: text(signer?.url, "signer URL") })) : [];
   if (signers.length !== 3) throw new Error("exactly three signer transports are required");
   const authorizedSigners = Array.isArray(config.authorizedSigners) ? config.authorizedSigners.map(getAddress) : [];

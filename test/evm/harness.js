@@ -153,7 +153,9 @@ export const localKeys = Object.freeze({
 });
 // Contracts main: delay of queued actions (resume, limit increases, guardian
 // changes, rotations) and of a recovery proposal, in seconds.
-export const MAIN_GOVERNANCE = Object.freeze({ limitIncreaseDelay: 600, recoveryDelay: 1_200 });
+// Cronos mainnet (chain 25) vaults refuse short delays: the launch values.
+export const MAIN_GOVERNANCE = Object.freeze(process.env.XITCOIN_BRIDGE_NETWORK === "mainnet"
+  ? { limitIncreaseDelay: 7 * 86_400, recoveryDelay: 30 * 86_400 } : { limitIncreaseDelay: 600, recoveryDelay: 1_200 });
 export const localAddress = (key) => computeAddress(key.publicKey);
 
 export async function deployBridge(chain, artifacts, { routeId, signers, version = "testnet", liquidity = 10n ** 21n,

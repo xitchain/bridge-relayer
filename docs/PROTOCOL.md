@@ -19,6 +19,11 @@ route ID in its stored form, `0x`-prefixed lower-case hex:
 | Xitcoin route ID (stored by the bridge module; signed, submitted and compared by the relayer) | `0x1e886fc052308af260c6060c2064362760ece341f8ee0ca1f77d1b7f20dbc0e7` |
 | Cronos vault route ID (`routeId()`, chain ID `338`) | `0x1e886fc052308af260c6060c2064362760ece341f8ee0ca1f77d1b7f20dbc0e7` |
 
+On mainnet both are `0x06ea306c4bcbb00ceb2c987f7cc99800b5eef7b11990107f0a877f84811ff890`,
+the keccak256 of `XTC:CRONOS:25:XITCOIN` (`src/network-identity.js`). The
+mainnet vault must be deployed with it and the mainnet genesis must carry it as
+`bridge.route_config.route_id`. Neither exists yet.
+
 The two values are equal on testnet; the relayer still pins them separately
 (`XITCOIN_TESTNET_ROUTE_ID` in `src/protocol.js`, `TESTNET_ROUTE_ID` in
 `src/preflight.js`). The display label `cronos-testnet-xitcoin-testnet`, which

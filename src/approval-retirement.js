@@ -3,8 +3,8 @@ import { Interface, getAddress } from "ethers";
 import { buildApprovalRequest } from "./approvals.js";
 import { CronosRpcQuorum } from "./cronos-rpc.js";
 import { DIRECTION_INBOUND, DIRECTION_OUTBOUND, attestationId, normalizeBytes32 } from "./protocol.js";
-import { XITCOIN_TESTNET_CHAIN_ID } from "./xitcoin-transaction.js";
 import { XitcoinRpcQuorum } from "./xitcoin-rpc.js";
+import { NETWORK } from "./network-identity.js";
 
 // Destination proof that an approval can never be used again, required before
 // any re-issue for the same source event is requested or signed.
@@ -43,12 +43,12 @@ function deadline(value) {
   return value;
 }
 
-export function createApprovalRetirementVerifier({ cronos, cronosVault, cronosChainId = 338, cronosConfirmations, xitcoin }) {
+export function createApprovalRetirementVerifier({ cronos, cronosVault, cronosChainId = NETWORK.cronosChainId, cronosConfirmations, xitcoin }) {
   if (!(cronos instanceof CronosRpcQuorum) || !(xitcoin instanceof XitcoinRpcQuorum)) {
     throw new Error("bounded Cronos and Xitcoin quorum transports are required");
   }
   const vault = getAddress(cronosVault);
-  if (cronosChainId !== 338) throw new Error("only the Cronos testnet destination is supported");
+  if (cronosChainId !== NETWORK.cronosChainId) throw new Error("only the Cronos destination of this network is supported");
   if (!Number.isSafeInteger(cronosConfirmations) || cronosConfirmations < 1 || cronosConfirmations > 10_000) {
     throw new Error("Cronos confirmations are invalid");
   }
@@ -69,7 +69,7 @@ export function createApprovalRetirementVerifier({ cronos, cronosVault, cronosCh
   }
 
   async function xitcoinRetired(payload, previousDeadline) {
-    if (payload.destinationChainId !== XITCOIN_TESTNET_CHAIN_ID) throw fail("destination_mismatch");
+    if (payload.destinationChainId !== NETWORK.xitcoinChainId) throw fail("destination_mismatch");
     const height = Math.min(...(await xitcoin.chainId()).map((status) => status.height)) - 1;
     if (!Number.isSafeInteger(height) || height < 1) throw fail("destination_unavailable");
     const block = await xitcoin.block(height);

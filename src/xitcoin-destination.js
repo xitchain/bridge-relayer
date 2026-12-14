@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import { bech32Encode } from "./address.js";
-import { XITCOIN_TESTNET_ROUTE_ID, attestationId, DIRECTION_INBOUND } from "./protocol.js";
+import { attestationId, DIRECTION_INBOUND } from "./protocol.js";
 import { destinationSnapshot, exactFields, decimal, decimalOrSafeInteger, validateSourceEvidence, verifiedDestinationQuorum } from "./destination-validation.js";
+import { NETWORK } from "./network-identity.js";
 
 export const XITCOIN_MESSAGE_TYPE = "/cosmos.evm.bridge.v1.MsgSubmitAttestation";
 
@@ -32,14 +33,14 @@ export function prepareXitcoinAttestation(input) {
     const value = destinationSnapshot(input);
     exactFields(value, ["chainId", "request", "approvals", "authorizedSigners", "submitter", "nowUnix"]);
     const { request, approvals, authorizedSigners, submitter, nowUnix } = value;
-    if (value.chainId !== "xitcoin-testnet-pq-1" || request.direction !== DIRECTION_INBOUND) throw new Error();
+    if (value.chainId !== NETWORK.xitcoinChainId || request.direction !== DIRECTION_INBOUND) throw new Error();
     const p = request.payload;
     exactFields(p, ["destinationChainId", "routeId", "sourceChainId", "sourceRef", "nonce", "destination", "amount", "deadlineUnix", ...(Object.hasOwn(p, "sourceEvidence") ? ["sourceEvidence"] : [])]);
     if (Object.hasOwn(p, "sourceEvidence")) validateSourceEvidence(p.sourceEvidence);
     // The destination chain ID is signed (network-specific digest) but not sent:
     // the chain verifies against its own chain ID.
     if (p.destinationChainId !== value.chainId) throw new Error();
-    if (p.routeId !== XITCOIN_TESTNET_ROUTE_ID || p.sourceChainId !== "338" || !/^0x[0-9a-f]{64}$/.test(p.sourceRef)) throw new Error();
+    if (p.routeId !== NETWORK.routeId || p.sourceChainId !== NETWORK.cronosChainIdText || !/^0x[0-9a-f]{64}$/.test(p.sourceRef)) throw new Error();
     const nonce = decimal(p.nonce, 64);
     decimal(p.amount, 256);
     const deadline = decimalOrSafeInteger(p.deadlineUnix, 63);

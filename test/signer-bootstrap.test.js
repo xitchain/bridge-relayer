@@ -47,10 +47,10 @@ test("accepts only a strict pinned testnet signer configuration", () => {
   assert.throws(() => validateSignerConfig({ ...CONFIG, cronos: { ...CONFIG.cronos, confirmations: 1 } }), /confirmations is invalid/);
   assert.equal(validateSignerConfig({ ...CONFIG, cronos: { ...CONFIG.cronos, confirmations: 2 } }).cronos.confirmations, 2);
   assert.throws(() => validateSignerConfig({ ...CONFIG, identity: "signer-4" }), /canonical/);
-  assert.throws(() => validateSignerConfig({ ...CONFIG, policy: { ...CONFIG.policy, cronosChainId: 25 } }), /must be 338/);
-  assert.throws(() => validateSignerConfig({ ...CONFIG, policy: { ...CONFIG.policy, routeId: "cronos-xitcoin-xtc-v1" } }), /not canonical/);
-  assert.throws(() => validateSignerConfig({ ...CONFIG, policy: { ...CONFIG.policy, cronosRouteId: `0x${"66".repeat(32)}` } }), /not canonical/);
-  assert.throws(() => validateSignerConfig({ ...CONFIG, xitcoin: { ...CONFIG.xitcoin, chainId: "wrong" } }), /not canonical/);
+  assert.throws(() => validateSignerConfig({ ...CONFIG, policy: { ...CONFIG.policy, cronosChainId: 25 } }), /not the one of this network/);
+  assert.throws(() => validateSignerConfig({ ...CONFIG, policy: { ...CONFIG.policy, routeId: "cronos-xitcoin-xtc-v1" } }), /not the route of this network/);
+  assert.throws(() => validateSignerConfig({ ...CONFIG, policy: { ...CONFIG.policy, cronosRouteId: `0x${"66".repeat(32)}` } }), /not the route of this network/);
+  assert.throws(() => validateSignerConfig({ ...CONFIG, xitcoin: { ...CONFIG.xitcoin, chainId: "wrong" } }), /not the one of this network/);
   const { journalPath: omitted, ...withoutJournal } = CONFIG;
   assert.equal(omitted, config.journalPath);
   assert.throws(() => validateSignerConfig(withoutJournal), /journal path is required/);

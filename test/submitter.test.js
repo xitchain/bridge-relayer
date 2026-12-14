@@ -316,7 +316,7 @@ test("Xitcoin testnet mode requires every pinned value and rejects mainnet, the 
   assert.equal(validateXitcoinTestnetManifest(xitcoinTestnet({}, { allowLoopbackHttp: true, origins: [
     { rpcUrl: "http://127.0.0.1:26657", restUrl: "http://127.0.0.1:1317" }, { rpcUrl: "http://127.0.0.1:26658", restUrl: "http://127.0.0.1:1318" }] }))
     .xitcoin.allowLoopbackHttp, true);
-  assert.throws(() => validateXitcoinTestnetManifest(xitcoinTestnet({ xitcoinChainId: "xitcoin" })), /mainnet is not supported/);
+  assert.throws(() => validateXitcoinTestnetManifest(xitcoinTestnet({ xitcoinChainId: "xitcoin" })), /testnet process refuses the Xitcoin mainnet/);
   // Fee headroom is mandatory: without it the first base-fee rise evicts our transaction.
   assert.equal(validateXitcoinTestnetManifest(xitcoinTestnet({}, { feeMultiplierPercent: 150 })).xitcoin.feeMultiplierPercent, 150);
   assert.throws(() => validateXitcoinTestnetManifest(xitcoinTestnet({}, { feeMultiplierPercent: 100 })));

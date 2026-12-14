@@ -1,6 +1,7 @@
 import { types } from "node:util";
 import { BoundedJsonRpcClient, TransportError, independentEndpoints } from "./bounded-transport.js";
 import { nodeFetch } from "./node-fetch.js";
+import { NETWORK } from "./network-identity.js";
 
 // Independent Cronos JSON-RPC origins. `agree` requires identical normalized
 // answers from every origin; `each` returns every answer for callers that must
@@ -209,12 +210,13 @@ export class CronosRpcQuorum {
     return values[0];
   }
 
-  // Chain identity on every origin. Cronos mainnet is rejected in this release.
+  // Chain identity on every origin: the Cronos chain of this process's network
+  // (network-identity.js). Cronos mainnet seen by a testnet process has its own code.
   async chainId() {
     const chain = await this.agree("eth_chainId", [], quantity);
-    if (chain === CRONOS_MAINNET_CHAIN_ID || chain !== CRONOS_TESTNET_CHAIN_ID) {
+    if (chain !== NETWORK.cronosChainIdBig) {
       const error = new Error("unexpected Cronos chain");
-      error.code = chain === CRONOS_MAINNET_CHAIN_ID ? "cronos_mainnet_rejected" : "unexpected_chain_id";
+      error.code = NETWORK.mode !== "mainnet" && chain === CRONOS_MAINNET_CHAIN_ID ? "cronos_mainnet_rejected" : "unexpected_chain_id";
       throw error;
     }
     return chain;
@@ -257,13 +259,14 @@ export class CronosRpcQuorum {
   // Chain identity from a strict majority; any origin naming another chain stops.
   async chainIdMajority() {
     const answers = await this.#answers("eth_chainId", [], quantity);
-    if (answers.some((answer) => answer.ok && answer.value !== CRONOS_TESTNET_CHAIN_ID)) {
+    if (answers.some((answer) => answer.ok && answer.value !== NETWORK.cronosChainIdBig)) {
       const error = new Error("unexpected Cronos chain");
-      error.code = answers.some((answer) => answer.ok && answer.value === CRONOS_MAINNET_CHAIN_ID) ? "cronos_mainnet_rejected" : "unexpected_chain_id";
+      error.code = NETWORK.mode !== "mainnet" && answers.some((answer) => answer.ok && answer.value === CRONOS_MAINNET_CHAIN_ID)
+        ? "cronos_mainnet_rejected" : "unexpected_chain_id";
       throw error;
     }
     if (answers.filter((answer) => answer.ok).length < this.majoritySize) throw new RpcDisagreement();
-    return CRONOS_TESTNET_CHAIN_ID;
+    return NETWORK.cronosChainIdBig;
   }
 
   estimateVerdict(request) { return this.verdictEach("eth_estimateGas", [request], quantity); }

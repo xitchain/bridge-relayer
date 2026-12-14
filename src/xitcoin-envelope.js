@@ -3,6 +3,7 @@ import { computeAddress, keccak256, recoverAddress } from "ethers";
 import { evmAddressToBech32 } from "./address.js";
 import { prepareXitcoinAttestation } from "./xitcoin-destination.js";
 import { destinationSnapshot, exactFields, decimal } from "./destination-validation.js";
+import { NETWORK } from "./network-identity.js";
 
 const plans = new WeakSet();
 const failure = () => new Error("invalid offline Xitcoin envelope");
@@ -34,7 +35,7 @@ export function prepareXitcoinEnvelope(input) {
     exactFields(account, ["chainId", "address", "publicKeyHex", "accountNumber", "sequence", "blockHash"]);
     exactFields(fee, ["denom", "amount", "gasLimit"]);
     exactFields(limits, ["maxFee", "maxGas"]);
-    if (value.signMode !== "SIGN_MODE_DIRECT" || account.chainId !== "xitcoin-testnet-pq-1"
+    if (value.signMode !== "SIGN_MODE_DIRECT" || account.chainId !== NETWORK.xitcoinChainId
         || value.attestation.chainId !== account.chainId || account.address !== value.attestation.submitter
         || typeof account.publicKeyHex !== "string" || !/^0x0[23][0-9a-f]{64}$/.test(account.publicKeyHex)
         || !/^0x[0-9a-f]{64}$/.test(account.blockHash) || /^0x0{64}$/.test(account.blockHash)
