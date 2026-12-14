@@ -43,7 +43,7 @@ export function compile(forge, folder) {
       "--remappings", `@openzeppelin/=${join(root, "node_modules", "@openzeppelin")}/`], { encoding: "utf8", timeout: 240_000 });
     if (result.status !== 0) throw new Error(`forge build failed: ${result.stderr}`);
     const artifacts = {};
-    for (const name of ["CronosBridgeVault", "MockERC20", "AdversarialERC20"]) {
+    for (const name of ["CronosBridgeVault", "MockERC20", "AdversarialERC20", "NoisyCaller"]) {
       const path = join(work, "out", `${name}.sol`, `${name}.json`);
       if (existsSync(path)) {
         const artifact = JSON.parse(readFileSync(path, "utf8"));

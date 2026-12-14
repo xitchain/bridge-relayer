@@ -9,6 +9,7 @@ import {
   decodeXitcoinOutboundBlock,
   decodeXitcoinOutboundTransaction,
 } from "../src/network.js";
+import { TRANSPORT_LIMITS, XITCOIN_RESPONSE_BYTES } from "../src/bounded-transport.js";
 
 const blockHash = `0x${"11".repeat(32)}`;
 const txHash = `0x${"22".repeat(32)}`;
@@ -94,7 +95,8 @@ test("CometBFT client verifies identity and produces watcher-compatible records"
   assert.equal(events.length, 1);
   assert.equal(events[0].blockHeight, 90);
   assert.equal(events[0].blockHash, blockHash);
-  const event = await adapter.outboundTransfer(txHash, 0);
+  const event = await adapter.outboundTransfer(txHash, 0, blockHash);
+  assert.equal(await adapter.outboundTransfer(txHash, 0, txHash), null);
   assert.equal(event.transactionHash, txHash);
   assert.equal(event.blockHeight, 90);
   assert.ok(calls.every((call) => call.options.redirect === "error"));
@@ -257,7 +259,7 @@ test("CometBFT client passes its skipped-event handler to the canonical decoders
       return { ok: true, status: 200, headers: { get: () => null }, text: async () => JSON.stringify({ jsonrpc: "2.0", id: -1, result }) };
     } });
   await client.outboundTransfers(3, 3);
-  await client.outboundTransfer(txHash, 0);
+  await client.outboundTransfer(txHash, 0, blockHash);
   assert.deepEqual(seen, [onSkip, onSkip]);
   assert.throws(() => new CometBftHttpClient({ url: "https://x.example", chainId: "c", decodeBlock: decode, decodeTransaction: decode, onSkip: 1 }));
 });
@@ -342,4 +344,32 @@ test("signer and coordinator watchers use bounded Cronos providers after an eth_
   }
   assert.equal(typeof buildSignerRuntime, "function");
   assert.equal(typeof buildApprovalOnlyCoordinator, "function");
+});
+
+// One burn event as a nested authz execution emits it: the SDK adds its own
+// attribute once per level, and every nested message keeps the outer index.
+function nestedBurn(request, amount, extra = []) {
+  const attribute = (key, value) => ({ key, value, index: true });
+  return { type: "bridge_outbound_burned", attributes: [attribute("request_id", request), attribute("route_id", "route"),
+    attribute("sender", "xtc1yg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3z97g2qj"), attribute("destination", "0x3333333333333333333333333333333333333333"),
+    attribute("amount", amount), attribute("nonce", "1"), attribute("authz_msg_index", "0"), attribute("authz_msg_index", "1"), ...extra,
+    attribute("msg_index", "0")] };
+}
+
+test("several burns under one message index are each found by their request ID", async () => {
+  const [first, second] = ["44", "55"].map((byte) => byte.repeat(32));
+  const events = [nestedBurn(first, "10"), nestedBurn(second, "20", [{ key: "added_later", value: "x" }, { key: "added_later", value: "y" }])];
+  const adapter = new CometBftHttpClient({ url: "https://rpc-a.example.test", chainId: "xitcoin-testnet-pq-1",
+    decodeBlock: decodeXitcoinOutboundBlock, decodeTransaction: decodeXitcoinOutboundTransaction, onSkip: () => {},
+    fetchImpl: rpcFetch([], { "/tx": () => json({ result: { height: "90", tx_result: { code: 0, events } } }) }) });
+  assert.equal((await adapter.outboundTransfer(txHash, 0, `0x${first}`)).amount, "10");
+  assert.equal((await adapter.outboundTransfer(txHash, 0, `0x${second}`)).amount, "20");
+  assert.equal(await adapter.outboundTransfer(txHash, 0, `0x${"66".repeat(32)}`), null);
+  assert.equal(await adapter.outboundTransfer(txHash, 1, `0x${first}`), null);
+});
+
+test("every reader of a Xitcoin block accepts the largest block the chain can produce", () => {
+  const largest = Math.ceil(22_020_096 / 3) * 4;
+  assert.ok(XITCOIN_RESPONSE_BYTES > largest * 1.5);
+  assert.ok(XITCOIN_RESPONSE_BYTES <= TRANSPORT_LIMITS.maxBytes);
 });

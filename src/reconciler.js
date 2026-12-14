@@ -81,11 +81,16 @@ export function inFlightFromStore(store, { cronosHeight = null } = {}) {
   let refundPending = 0n;
   let unreviewedFailed = 0n;
   let unreviewedFailedCount = 0;
+  // Transfers not finished yet, by source chain: how many, and when the
+  // oldest was first observed (a stuck transfer keeps the accounting balanced,
+  // so only its age shows it).
+  const unfinished = { cronos: { count: 0, oldestUnix: null }, xitcoin: { count: 0, oldestUnix: null } };
   const columns = new Set(store.database.prepare("PRAGMA table_info(transfers)").all().map((column) => column.name));
   const refund = columns.has("refund_ref") ? "refund_ref" : "NULL";
   const review = columns.has("refund_review") ? "refund_review" : "NULL";
+  const since = columns.has("observed_at") ? "COALESCE(observed_at, updated_at)" : "updated_at";
   const rows = store.database.prepare(
-    `SELECT source_chain, state, block_height, payload, error, ${refund} AS refund_ref, ${review} AS refund_review
+    `SELECT source_chain, state, block_height, payload, error, ${since} AS since, ${refund} AS refund_ref, ${review} AS refund_review
      FROM transfers WHERE state NOT IN ('completed', 'reorged')`,
   ).all();
   for (const row of rows) {
@@ -103,9 +108,13 @@ export function inFlightFromStore(store, { cronosHeight = null } = {}) {
     }
     if (row.source_chain === "cronos") lockedNotMinted += value;
     else burnedNotReleased += value;
+    const side = unfinished[row.source_chain];
+    side.count += 1;
+    if (side.oldestUnix === null || row.since < side.oldestUnix) side.oldestUnix = row.since;
   }
   const checkpoint = store.database.prepare("SELECT block_height FROM checkpoints WHERE source_chain = 'cronos'").get();
   return Object.freeze({ lockedNotMinted, burnedNotReleased, refundPending, unreviewedFailed, unreviewedFailedCount,
+    unfinished: Object.freeze({ cronos: Object.freeze(unfinished.cronos), xitcoin: Object.freeze(unfinished.xitcoin) }),
     cronosCheckpoint: checkpoint ? checkpoint.block_height : null });
 }
 
@@ -162,13 +171,24 @@ function reasonOf(error) {
   return String(error?.message ?? error).slice(0, 200);
 }
 
+// Directions whose oldest unfinished transfer is older than the threshold.
+function stalledTransfers(unfinished, nowUnix, afterSeconds) {
+  if (!unfinished) return [];
+  return ["cronos", "xitcoin"].flatMap((source) => {
+    const { count, oldestUnix } = unfinished[source];
+    if (oldestUnix === null || nowUnix - oldestUnix < afterSeconds) return [];
+    return [Object.freeze({ source, count, oldestSeconds: nowUnix - oldestUnix })];
+  });
+}
+
 function dailyUsage(value) {
   return Object.freeze({ utcDay: String(value.utcDay), usedAmount: amount(value.usedAmount, "daily used amount").toString(),
     dailyLimit: amount(value.dailyLimit, "daily limit").toString(), remainingAmount: amount(value.remainingAmount, "daily remaining amount").toString() });
 }
 
 export class Reconciler {
-  constructor({ source, alert, requestPause, mode = "dry_run", tolerance = 0n, confirmations = 2, blindRounds = 10 } = {}) {
+  constructor({ source, alert, requestPause, mode = "dry_run", tolerance = 0n, confirmations = 2, blindRounds = 10,
+    stalledAfterSeconds = 3_600 } = {}) {
     if (!source || typeof source.vaultLocked !== "function" || typeof source.chainOutstanding !== "function"
         || typeof source.inFlight !== "function") throw new Error("reconciliation source is required");
     if (typeof alert !== "function") throw new Error("alert sink is required");
@@ -186,6 +206,8 @@ export class Reconciler {
     // Rounds in a row without a reading: a reconciler that cannot see is not
     // evidence of health either, so a long streak is critical.
     this.blindRounds = blindRounds;
+    if (!Number.isSafeInteger(stalledAfterSeconds) || stalledAfterSeconds < 60 || stalledAfterSeconds > 2_592_000) throw new Error("stalled threshold is invalid");
+    this.stalledAfterSeconds = stalledAfterSeconds;
     this.unreadableRounds = 0;
     this.consecutiveDeficits = 0;
     this.healthyRounds = 0;
@@ -195,6 +217,7 @@ export class Reconciler {
   async runOnce({ nowUnix = Math.floor(Date.now() / 1000) } = {}) {
     let report;
     let unreviewed = null;
+    let stalled = [];
     try {
       const [vault, chain] = await Promise.all([this.source.vaultLocked(), this.source.chainOutstanding()]);
       const pending = await this.source.inFlight({ cronosHeight: vault.height });
@@ -207,7 +230,8 @@ export class Reconciler {
       unreviewed = Number(pending.unreviewedFailedCount ?? 0) > 0
         ? Object.freeze({ count: Number(pending.unreviewedFailedCount), amount: amount(pending.unreviewedFailed ?? 0n, "unreviewed failed amount").toString() })
         : null;
-      report = Object.freeze({ ...report, cronosHeight: vault.height, xitcoinHeight: chain.height,
+      stalled = stalledTransfers(pending.unfinished, nowUnix, this.stalledAfterSeconds);
+      report = Object.freeze({ ...report, stalled: Object.freeze(stalled), cronosHeight: vault.height, xitcoinHeight: chain.height,
         ...(unreviewed ? { unreviewedFailed: unreviewed } : {}),
         ...(chain.dailyUsage ? { xitcoinDailyUsage: dailyUsage(chain.dailyUsage) } : {}), checkedAt: nowUnix });
     } catch (error) {
@@ -231,6 +255,9 @@ export class Reconciler {
     // reported each round until an operator reviews them (OPERATIONS.md,
     // `relay-store-cli list-failed`).
     if (unreviewed) await this.alert(Object.freeze({ severity: "warning", kind: "reconciliation_failed_unreviewed", ...unreviewed, checkedAt: nowUnix }));
+    // Owed amounts stay balanced while a transfer is stuck, whatever its age:
+    // each direction with one older than the threshold is reported each round.
+    for (const item of stalled) await this.alert(Object.freeze({ severity: "critical", kind: "transfers_stalled", ...item, checkedAt: nowUnix }));
     // A deficit count resets only after `confirmations` healthy rounds in a
     // row: a deficit that comes and goes still reaches the pause request.
     if (report.status !== "deficit") {

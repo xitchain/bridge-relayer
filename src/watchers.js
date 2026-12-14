@@ -123,27 +123,28 @@ export class CronosFinalizedWatcher extends SourceWatcher {
   async verifyCanonicalEvent(record) {
     const block = await this.canonicalBlock(record.blockHeight);
     if (block.hash !== record.blockHash.toLowerCase()) throw new FinalityViolation("Cronos finalized block hash changed");
-    const receipts = await Promise.all(this.providers.map((provider) => provider.getTransactionReceipt(record.transactionHash)));
-    if (receipts.some((receipt) => !receipt || Number(receipt.status) !== 1)) {
-      throw new FinalityViolation("Cronos deposit receipt unavailable or reverted");
-    }
-    const receipt = requireAgreement(receipts.map((item) => ({
-      blockNumber: Number(item.blockNumber),
-      blockHash: String(item.blockHash).toLowerCase(),
-      status: Number(item.status),
-      logs: item.logs.map((log) => ({
-        address: String(log.address).toLowerCase(),
-        index: Number(log.index ?? log.logIndex),
-        topics: log.topics.map((topic) => topic.toLowerCase()),
-        data: log.data.toLowerCase(),
-      })),
-    })), "Cronos receipt");
-    if (receipt.blockNumber !== record.blockHeight || receipt.blockHash !== record.blockHash.toLowerCase()) {
-      throw new FinalityViolation("Cronos receipt moved to another block");
-    }
-    const log = receipt.logs.find((item) => item.index === record.logIndex && item.address === this.vault.toLowerCase());
+    // Only the vault's own deposit logs of that block, never the transaction's
+    // whole receipt: a depositing contract chooses how many other logs its
+    // transaction emits, and their number must never decide whether a deposit
+    // can be read. Logs exist only for transactions that succeeded.
+    const filter = { address: this.vault, topics: [depositTopic], fromBlock: record.blockHeight, toBlock: record.blockHeight };
+    const answers = await Promise.all(this.providers.map((provider) => provider.getLogs(filter)));
+    const logs = requireAgreement(answers.map((batch) => batch.map((log) => ({
+      address: String(log.address).toLowerCase(),
+      blockNumber: Number(log.blockNumber),
+      blockHash: String(log.blockHash).toLowerCase(),
+      transactionHash: String(log.transactionHash).toLowerCase(),
+      index: Number(log.index ?? log.logIndex),
+      topics: log.topics.map((topic) => topic.toLowerCase()),
+      data: log.data.toLowerCase(),
+    }))), "Cronos deposit logs");
+    const log = logs.find((item) => item.index === record.logIndex && item.address === this.vault.toLowerCase()
+      && item.transactionHash === record.transactionHash.toLowerCase());
     if (!log) throw new FinalityViolation("Cronos deposit log disappeared");
-    const canonical = this.decode({ ...log, blockNumber: receipt.blockNumber, blockHash: receipt.blockHash, transactionHash: record.transactionHash });
+    if (log.blockNumber !== record.blockHeight || log.blockHash !== record.blockHash.toLowerCase()) {
+      throw new FinalityViolation("Cronos deposit moved to another block");
+    }
+    const canonical = this.decode(log);
     if (stable(canonical.payload) !== stable(record.payload)) throw new FinalityViolation("Cronos deposit payload changed");
     return true;
   }
@@ -213,7 +214,7 @@ export class XitcoinFinalizedWatcher extends SourceWatcher {
   async verifyCanonicalEvent(record) {
     const block = await this.canonicalBlock(record.blockHeight);
     if (block.hash !== record.blockHash.toLowerCase()) throw new FinalityViolation("Xitcoin finalized block hash changed");
-    const events = await Promise.all(this.clients.map((client) => client.outboundTransfer(record.transactionHash, record.messageIndex)));
+    const events = await Promise.all(this.clients.map((client) => client.outboundTransfer(record.transactionHash, record.messageIndex, record.payload.requestId)));
     if (events.some((event) => !event)) throw new FinalityViolation("Xitcoin outbound transfer disappeared");
     const canonical = requireAgreement(events.map((event) => this.normalize(event)), "Xitcoin outbound transaction");
     if (stable(canonical.payload) !== stable(record.payload)) throw new FinalityViolation("Xitcoin outbound payload changed");

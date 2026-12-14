@@ -3,6 +3,7 @@
 // ledger, the write-ahead file, settlement by inclusion or timeout height.
 import assert from "node:assert/strict";
 import test from "node:test";
+import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -59,6 +60,16 @@ function includeFirstBroadcast(model, { code = 0 } = {}) {
   model.commit(model.state.broadcasts[0], { code, accSeq: [`${SUBMITTER}/0`] });
   model.state.account.sequence = 1;
   model.state.height += 1;
+}
+
+// A transaction the chain included at height 150 with our sequence, whose hash
+// is not the one we broadcast.
+function commitForeign(model, txHex) {
+  model.commit(txHex, { height: 150, accSeq: [`${SUBMITTER}/0`] });
+  model.state.account.sequence = 1;
+  model.state.account.sequenceAt = (height) => (height >= 150 ? 1 : 0);
+  model.state.height = 200;
+  return { txHash: `0x${createHash("sha256").update(Buffer.from(txHex.slice(2), "hex")).digest("hex")}` };
 }
 
 test("pays the matured commissions once, records the consumed sequence and leaves no file", async () => {
@@ -128,7 +139,8 @@ test("an unsettled payout keeps its file, and the next run settles it before sen
   await fixture(async ({ model, ledger, collector, pendingPath }) => {
     await assert.rejects(collector.runOnce(), { code: "collect_outcome_unsettled" });
     const pending = JSON.parse(readFileSync(pendingPath, "utf8"));
-    assert.deepEqual(Object.keys(pending), ["version", "nonce", "transactionHash", "timeoutHeight"]);
+    assert.deepEqual(Object.keys(pending), ["version", "nonce", "transactionHash", "timeoutHeight", "signedHex"]);
+    assert.equal(pending.signedHex, model.state.broadcasts[0]);
     assert.equal(pending.nonce, 0);
     // Included later; the next run records it and broadcasts nothing new.
     includeFirstBroadcast(model);
@@ -137,6 +149,52 @@ test("an unsettled payout keeps its file, and the next run settles it before sen
     assert.equal(result.action, "collected");
     assert.equal(result.transactionHash, pending.transactionHash);
     assert.equal(model.state.broadcasts.length, sent);
+    assert.equal(ledger.nextNonce(), 1);
+    assert.equal(existsSync(pendingPath), false);
+  }, { settleMs: 6_000 });
+});
+
+// The same signed content in other bytes: another hash, but our signature, our
+// sequence and our payout. Another body field comes first, which the chain's
+// TxRaw decoder overrides with the last one (ours).
+const rewrapped = (signedHex) => `0x0a0141${signedHex.slice(2)}`;
+
+test("a payout included under another hash is recognised by its signed content, never waited for again", async () => {
+  await fixture(async ({ model, ledger, collector, pendingPath }) => {
+    await assert.rejects(collector.runOnce(), { code: "collect_outcome_unsettled" });
+    const [ours] = model.state.broadcasts;
+    const { txHash } = commitForeign(model, rewrapped(ours));
+    const result = await collector.runOnce();
+    assert.deepEqual({ ...result }, { action: "collected", transactionHash: txHash, height: 150 });
+    assert.equal(ledger.nextNonce(), 1);
+    assert.equal(existsSync(pendingPath), false);
+  }, { settleMs: 6_000 });
+});
+
+test("a sequence consumed by any other content, or a file without the signed bytes, stays unsettled", async () => {
+  for (const legacy of [false, true]) {
+    await fixture(async ({ model, ledger, collector, pendingPath }) => {
+      await assert.rejects(collector.runOnce(), { code: "collect_outcome_unsettled" });
+      const [ours] = model.state.broadcasts;
+      const { signedHex, ...old } = JSON.parse(readFileSync(pendingPath, "utf8"));
+      assert.equal(signedHex, ours);
+      if (legacy) writeFileSync(pendingPath, JSON.stringify(old), { mode: 0o600 });
+      commitForeign(model, legacy ? rewrapped(ours) : "0x0a0141120142");
+      await assert.rejects(collector.runOnce(), { code: "collect_outcome_unsettled" });
+      assert.equal(ledger.nextNonce(), null);
+      assert.equal(existsSync(pendingPath), true);
+    }, { settleMs: 6_000 });
+  }
+});
+
+test("a stop between the recorded sequence and the removal of the file only leaves the file to remove", async () => {
+  await fixture(async ({ model, ledger, collector, pendingPath }) => {
+    await assert.rejects(collector.runOnce(), { code: "collect_outcome_unsettled" });
+    const saved = readFileSync(pendingPath);
+    includeFirstBroadcast(model);
+    assert.equal((await collector.runOnce()).action, "collected");
+    writeFileSync(pendingPath, saved, { mode: 0o600 });
+    assert.equal((await collector.runOnce()).action, "collected");
     assert.equal(ledger.nextNonce(), 1);
     assert.equal(existsSync(pendingPath), false);
   }, { settleMs: 6_000 });

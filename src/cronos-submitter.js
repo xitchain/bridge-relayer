@@ -4,7 +4,7 @@ import { isAbsolute, join, normalize } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { Interface, Signature, Transaction, getAddress, keccak256 } from "ethers";
 import { BroadcastLedger } from "./broadcast-ledger.js";
-import { TransportError, createBoundedGetFetch } from "./bounded-transport.js";
+import { TransportError, XITCOIN_RESPONSE_BYTES, createBoundedGetFetch } from "./bounded-transport.js";
 import { buildTransferApprovalRequest } from "./coordinator.js";
 import { inspectCronosSignedTransaction, prepareCronosRelease } from "./cronos-destination.js";
 import { CronosRpcQuorum, RpcDisagreement, RpcInvalid, data as returnData, normalizeBlock, safeQuantity } from "./cronos-rpc.js";
@@ -111,12 +111,13 @@ export function createCronosAdapter({ manifest, rpc, signer, verifySource }) {
 
   // The persisted request must be exactly what the coordinator derives from the
   // stored finalized source transfer for this route, vault and signer version.
-  function storedRequestMatches(transfer, request, approvals) {
+  function storedRequestMatches(transfer, request, approvals,
+    versionMatches = (version) => String(version) === cronos.signerSetVersion) {
     try {
       if (transfer.source_chain !== "xitcoin" || request.direction !== DIRECTION_OUTBOUND
           || request.payload.chainId !== 338 || getAddress(request.payload.vault) !== vault
           || request.payload.routeId !== config.routeId
-          || String(request.payload.signerSetVersion) !== cronos.signerSetVersion) return false;
+          || !versionMatches(request.payload.signerSetVersion)) return false;
       const rebuilt = buildTransferApprovalRequest({ transfer: { ...transfer, state: "finalized" }, routeId: config.routeId,
         cronosRouteId: TESTNET_ROUTE_ID, cronosChainId: 338, cronosVault: vault,
         signerSetVersion: request.payload.signerSetVersion, deadlineUnix: request.deadlineUnix });
@@ -124,6 +125,13 @@ export function createCronosAdapter({ manifest, rpc, signer, verifySource }) {
         && approvals.length >= 2 && approvals.length <= 3 && approvals.every((approval) => approval.digest === request.digest);
     } catch { return false; }
   }
+
+  // An approval collected under an earlier signer set, otherwise exactly what
+  // the coordinator derives: the vault refuses it since the rotation. It is
+  // given up like an expired one and approved again by the current signers.
+  // A later or unknown version is never excused.
+  const supersededApproval = (transfer, request, approvals) => storedRequestMatches(transfer, request, approvals,
+    (version) => Number.isSafeInteger(version) && version >= 1 && BigInt(version) < BigInt(cronos.signerSetVersion));
 
   async function identityAt(height) {
     const block = await rpc.block(height);
@@ -185,8 +193,9 @@ export function createCronosAdapter({ manifest, rpc, signer, verifySource }) {
   // on every origin. Searched first back from our own receipt block (a
   // front-run is mined no later than our revert), then back from the deadline
   // block within the recent window. Every approved field the event carries must
-  // match; the receipt must succeed and contain it; its block must be
-  // canonical. Returns evidence, { mismatch }, { final: false }, null (nothing
+  // match and its block must be canonical. The other transaction's receipt is
+  // never read: whoever released chooses how many other logs it carries, and
+  // the vault's own log, identical on every origin, exists only if it succeeded. Returns evidence, { mismatch }, { final: false }, null (nothing
   // in the searched windows) or { unreachable } (history no longer served).
   //
   // A Released event for this burn whose fields differ from the approval (or
@@ -237,13 +246,6 @@ export function createCronosAdapter({ manifest, rpc, signer, verifySource }) {
         const log = logs[0];
         if (log.transactionHash === ownHash) return { final: false };
         const old = log.blockNumber < recent;
-        const receipts = await historical(old, () => rpc.receipts(log.transactionHash));
-        if (receipts === UNREACHABLE || (old && receipts.some((receipt) => receipt === null))) { unreachable = true; break; }
-        if (receipts.some((receipt) => receipt === null)) return { final: false };
-        if (receipts.some((receipt) => stable(receipt) !== stable(receipts[0]))) throw new RpcDisagreement();
-        const receipt = receipts[0];
-        if (receipt.status !== "0x1" || receipt.blockHash !== log.blockHash || receipt.blockNumber !== log.blockNumber
-            || !receipt.logs.some((item) => stable(item) === stable(log))) return { mismatch: true };
         const block = await historical(old, () => rpc.block(log.blockNumber));
         if (block === UNREACHABLE) { unreachable = true; break; }
         if (block.hash !== log.blockHash || log.blockNumber > tip - cronos.confirmations) return { final: false };
@@ -376,6 +378,7 @@ export function createCronosAdapter({ manifest, rpc, signer, verifySource }) {
 
     async assess({ transfer, request, approvals, transferId, nowUnix }) {
       await rpc.chainId();
+      if (transferId === transfer.source_ref && supersededApproval(transfer, request, approvals)) return defer("approval_expired_awaiting_reissue");
       if (!storedRequestMatches(transfer, request, approvals) || transferId !== transfer.source_ref) return halt("stored_request_mismatch");
       const recipient = String(request.payload.recipient).toLowerCase();
       // The vault refuses these recipients forever: reject this transfer alone.
@@ -416,7 +419,8 @@ export function createCronosAdapter({ manifest, rpc, signer, verifySource }) {
     // the approval's deadline. Never decides to sign.
     async releasedElsewhere({ transfer, request, approvals, transferId }) {
       await rpc.chainId();
-      if (!storedRequestMatches(transfer, request, approvals) || transferId !== transfer.source_ref) return halt("stored_request_mismatch");
+      if (transferId !== transfer.source_ref || (!storedRequestMatches(transfer, request, approvals)
+          && !supersededApproval(transfer, request, approvals))) return halt("stored_request_mismatch");
       const processed = await viewEach("processedBurns", [transferId], boolean);
       if (!processed.every(Boolean)) return defer(processed.some(Boolean) ? "replay_state_unsettled" : "release_elsewhere_not_found");
       return processedElsewhere(request, transferId);
@@ -690,7 +694,7 @@ export async function buildCronosSubmitterRuntime(manifest, { credentialsDirecto
   if (typeof credentialsDirectory !== "string" || !isAbsolute(credentialsDirectory)) throw unavailable("credentials_directory_required");
   const rpc = new CronosRpcQuorum({ urls: [...config.cronos.rpcUrls], allowLoopbackHttp: config.cronos.allowLoopbackHttp, fetchImpl });
   await rpc.chainId();
-  const boundedGet = createBoundedGetFetch({ fetchImpl });
+  const boundedGet = createBoundedGetFetch({ fetchImpl, maxBytes: XITCOIN_RESPONSE_BYTES });
   const clients = config.xitcoin.rpcUrls.map((url) => new CometBftHttpClient({ url, chainId: config.xitcoinChainId,
     decodeBlock: decodeXitcoinOutboundBlock, decodeTransaction: decodeXitcoinOutboundTransaction,
     allowHttp: config.xitcoin.allowLoopbackHttp, fetchImpl: boundedGet }));

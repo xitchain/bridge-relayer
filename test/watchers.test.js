@@ -30,14 +30,10 @@ const log = {
 };
 
 function cronosProvider(overrides = {}) {
-  const receiptLog = { address: vault, index: 2, topics: encoded.topics, data: encoded.data };
   return {
     async getBlockNumber() { return 200; },
     async getBlock(height) { return { number: height, hash: blockHash }; },
     async getLogs() { return [log]; },
-    async getTransactionReceipt() {
-      return { status: 1, blockNumber: 100, blockHash, logs: [receiptLog] };
-    },
     ...overrides,
   };
 }
@@ -69,6 +65,25 @@ test("Cronos watcher tolerates tip lag and stops on deep reorganization", async 
   const record = new CronosFinalizedWatcher({ providers: [cronosProvider(), cronosProvider()], vault, routeId: route });
   const [deposit] = await record.events(100, 100);
   await assert.rejects(() => reorgWatcher.verifyCanonicalEvent(deposit), FinalityViolation);
+});
+
+test("a deposit is verified from the vault's own logs, whatever else its transaction emitted", async () => {
+  const filters = [];
+  const other = { ...log, index: 1, transactionHash: `0x${"55".repeat(32)}` };
+  const reading = (logs) => cronosProvider({ async getLogs(filter) { filters.push(filter); return logs; } });
+  const build = (first, second = first) => new CronosFinalizedWatcher({ providers: [reading(first), reading(second)], vault, routeId: route });
+  const [record] = await build([other, log]).events(100, 100).then((records) => records.filter((item) => item.transactionHash === txHash));
+  filters.length = 0;
+  assert.equal(await build([other, log]).verifyCanonicalEvent(record), true);
+  // One block, the vault's address and its deposit event only.
+  for (const filter of filters) {
+    assert.deepEqual([filter.address, filter.fromBlock, filter.toBlock, filter.topics], [vault, 100, 100, [encoded.topics[0]]]);
+  }
+  await assert.rejects(() => build([other]).verifyCanonicalEvent(record), /disappeared/);
+  await assert.rejects(() => build([{ ...log, transactionHash: other.transactionHash }]).verifyCanonicalEvent(record), /disappeared/);
+  await assert.rejects(() => build([{ ...log, blockHash: `0x${"44".repeat(32)}` }]).verifyCanonicalEvent(record), /another block/);
+  await assert.rejects(() => build([log], [{ ...log, data: log.data.replace(/.$/, "1") }]).verifyCanonicalEvent(record), /RPC disagreement/);
+  await assert.rejects(() => build([log], []).verifyCanonicalEvent(record), /RPC disagreement/);
 });
 
 const outbound = {

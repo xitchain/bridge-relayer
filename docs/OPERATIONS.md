@@ -75,7 +75,13 @@ Operators must never delete a pending database merely to clear an error.
   invalid response is discarded and never counted toward the quorum; a round
   with fewer than two distinct valid approvals fails and records nothing.
 - Rotate the configured signer set atomically with the on-chain signer-set
-  version. Old-domain approvals must never be reused.
+  version. Old-domain approvals must never be reused. Order: queue the
+  rotation, then stop the coordinator and the submitters once nothing is in
+  flight, execute it, update every pinned signer set and version, restart.
+  Approvals collected under the previous set and not sent yet are given up by
+  the submitters like expired ones (`approval_expired_awaiting_reissue`) and
+  approved again by the new set once their deadline has passed; the queue
+  continues meanwhile. An approval for a later set than the pinned one halts.
 - The public coordinator stores signatures because they are transaction input,
   not secrets. Metrics and logs must nevertheless omit them.
 
@@ -300,6 +306,13 @@ It holds no key. Its only mode is `dry_run`, which only alerts
 each chain. A
 surplus (tokens sent to the vault outside `deposit()`) is a warning only.
 
+A transfer that never finishes keeps the accounting balanced, so its age is
+watched separately: for each direction whose oldest unfinished transfer was
+first observed more than `stalledAfterSeconds` ago (default 3,600, from 60 to
+2,592,000), the reconciler raises a critical `transfers_stalled` alert every
+round (`source` chain, `count`, `oldestSeconds`) and lists it under `stalled`
+in the status file. The age never resets on a retry or a re-issue.
+
 A failed read is never evidence of a deficit; it neither counts towards nor
 resets the consecutive-deficit count, and it never requests a pause:
 
@@ -473,8 +486,13 @@ minute by `xitcoin-bridge-alerte.timer` on the reconciler host (install it as
 `/usr/local/bin/xitcoin-bridge-alerte`, mode `0755`, owned by root). It posts
 each new entry of `vaultEvents` once (identifiers already sent are kept in
 `/var/lib/xitcoin-bridge/alerte/evenements-vus`) and, as before, every change
-of the reconciliation status. On first install it posts the events already
-listed. `paused()` remains the submitters' only pause signal: a quorum
+of the reconciliation status. It also posts, once at the start and once at
+the end, a direction with a stalled transfer (`stalled`), unreadable vault
+events (`vaultEventsBlind`) and a bridge service of this host that has been
+stopped for more than 20 minutes (longer than the daily payout stops one).
+The signals already sent are kept in `/var/lib/xitcoin-bridge/alerte/signaux`.
+A message Discord refuses is sent again at the next run and never holds back
+the others. On first install it posts the events already listed. `paused()` remains the submitters' only pause signal: a quorum
 `resume` on contracts main only queues (`ResumeQueued`); the vault stays
 paused until `executeResume` after `limitIncreaseDelay`, and the guardian or
 the recovery admin can cancel it meanwhile.

@@ -146,7 +146,8 @@ test("the Discord alert script sends each vault event once and still reports sta
     const status = (extra) => writeFileSync(join(directory, "status.json"), JSON.stringify({ checkedAt: Math.floor(Date.now() / 1000), status: "ok",
       report: {}, vaultEvents: extra }));
     const env = { ...process.env, PATH: `${directory}:${process.env.PATH}`, XITCOIN_ALERTE_STATUS: join(directory, "status.json"),
-      XITCOIN_ALERTE_ETAT: join(directory, "etat"), XITCOIN_ALERTE_VUS: join(directory, "vus"), XITCOIN_ALERTE_URL_FILE: join(directory, "url") };
+      XITCOIN_ALERTE_ETAT: join(directory, "etat"), XITCOIN_ALERTE_VUS: join(directory, "vus"), XITCOIN_ALERTE_URL_FILE: join(directory, "url"),
+      XITCOIN_ALERTE_SIGNAUX: join(directory, "signaux") };
     const run = () => assert.equal(spawnSync("sh", [new URL("../ops/alerte/xitcoin-bridge-alerte", import.meta.url).pathname], { env }).status, 0);
     status([event]);
     run(); run();
@@ -163,3 +164,65 @@ test("the Discord alert script sends each vault event once and still reports sta
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });
 
+test("the Discord alert script reports stuck transfers, unreadable events and stopped services once each, and survives a refused send", { skip: spawnSync("jq", ["--version"]).status !== 0 }, () => {
+  const directory = mkdtempSync(join(tmpdir(), "alerte-"));
+  try {
+    const sent = join(directory, "sent"), refuse = join(directory, "refuse"), services = join(directory, "services");
+    writeFileSync(sent, "");
+    // Refuses the messages matching the pattern in `refuse`, as Discord may.
+    writeFileSync(join(directory, "curl"), `#!/bin/sh\nwhile [ $# -gt 1 ]; do if [ "$1" = "-d" ]; then\n`
+      + `[ -s "${refuse}" ] && printf '%s' "$2" | grep -q -f "${refuse}" && exit 22\nprintf '%s\\n' "$2" >> "${sent}"; fi; shift; done\n`);
+    // `services` holds the state of each installed unit.
+    writeFileSync(join(directory, "systemctl"), `#!/bin/sh\ncase "$1" in\nshow) grep -q "^$5 " "${services}" && echo loaded || echo not-found;;\n`
+      + `is-active) etat=$(sed -n "s/^$2 //p" "${services}"); echo "$etat"; [ "$etat" = active ];;\nesac\n`);
+    for (const name of ["curl", "systemctl"]) chmodSync(join(directory, name), 0o755);
+    writeFileSync(join(directory, "url"), "https://discord.invalid/webhook\n");
+    writeFileSync(services, "pont-a active\npont-b active\n");
+    const status = (extra = {}) => writeFileSync(join(directory, "status.json"), JSON.stringify({ checkedAt: Math.floor(Date.now() / 1000),
+      status: "ok", report: { status: "ok" }, vaultEvents: [], ...extra }));
+    const env = { ...process.env, PATH: `${directory}:${process.env.PATH}`, XITCOIN_ALERTE_STATUS: join(directory, "status.json"),
+      XITCOIN_ALERTE_ETAT: join(directory, "etat"), XITCOIN_ALERTE_VUS: join(directory, "vus"), XITCOIN_ALERTE_URL_FILE: join(directory, "url"),
+      XITCOIN_ALERTE_SIGNAUX: join(directory, "signaux"), XITCOIN_ALERTE_SERVICES: "pont-a pont-b pont-absent", XITCOIN_ALERTE_ARRET_MAX: "0" };
+    const run = () => {
+      const before = readFileSync(sent, "utf8").length;
+      const result = spawnSync("sh", [new URL("../ops/alerte/xitcoin-bridge-alerte", import.meta.url).pathname], { env, encoding: "utf8" });
+      assert.equal(result.status, 0, result.stderr);
+      return readFileSync(sent, "utf8").slice(before).split("\n").filter(Boolean).map((line) => JSON.parse(line).content);
+    };
+    status();
+    run();
+    assert.deepEqual(run(), []);
+
+    status({ stalled: [{ source: "cronos", count: 2, oldestSeconds: 7_200 }], vaultEventsBlind: true });
+    const started = run();
+    assert.equal(started.length, 2);
+    assert.match(started[0], /transfert bloqué de Cronos vers Xitchain\. 2 en attente, le plus ancien depuis 120 minutes/);
+    assert.match(started[1], /ne sont plus lisibles/);
+    assert.deepEqual(run(), []);
+    // A round that could not read the chains is not the end of the wait.
+    status({ stalled: [], report: {}, vaultEventsBlind: true });
+    assert.deepEqual(run(), []);
+    status();
+    const ended = run();
+    assert.equal(ended.length, 2);
+    assert.match(ended[0], /plus aucun transfert bloqué de Cronos vers Xitchain/);
+    assert.match(ended[1], /de nouveau lisibles/);
+
+    writeFileSync(services, "pont-a active\npont-b failed\n");
+    assert.match(run().join(), /^🚨 Pont testnet : le service pont-b est arrêté\.$/);
+    assert.deepEqual(run(), []);
+    writeFileSync(services, "pont-a active\npont-b active\n");
+    assert.match(run().join(), /pont-b fonctionne de nouveau/);
+
+    // A refused event message neither hides the status change nor is lost.
+    writeFileSync(refuse, "ResumeQueued");
+    const event = vaultEventOf(log("ResumeQueued", [0n, 1_000n], { block: 40 }));
+    status({ status: "deficit", report: { status: "deficit", vaultLocked: "1", chainOutstanding: "2", difference: "-1" }, vaultEvents: [event] });
+    const during = run();
+    assert.equal(during.length, 1);
+    assert.match(during[0], /écart détecté \(deficit\)/);
+    writeFileSync(refuse, "");
+    assert.match(run().join(), /ResumeQueued au bloc 40/);
+    assert.deepEqual(run(), []);
+  } finally { rmSync(directory, { recursive: true, force: true }); }
+});
