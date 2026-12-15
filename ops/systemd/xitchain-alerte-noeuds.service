@@ -1,0 +1,28 @@
+[Unit]
+Description=Xitchain: alerte Discord des noeuds et des validateurs
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+DynamicUser=true
+LoadCredential=alerte-discord.url:/etc/xitchain/alerte-discord.url
+Environment=XITCHAIN_ALERTE_URL_FILE=%d/alerte-discord.url
+EnvironmentFile=/etc/xitchain/alerte-noeuds.env
+ExecStart=/usr/local/bin/xitchain-alerte-noeuds
+StateDirectory=xitchain-alerte-noeuds
+StateDirectoryMode=0750
+TimeoutStartSec=120
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+LimitCORE=0

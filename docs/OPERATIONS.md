@@ -497,6 +497,34 @@ the others. On first install it posts the events already listed. `paused()` rema
 paused until `executeResume` after `limitIncreaseDelay`, and the guardian or
 the recovery admin can cancel it meanwhile.
 
+## Node and validator alerts
+
+`ops/alerte/xitchain-alerte-noeuds` posts to the same private channel, every
+minute (`ops/systemd/xitchain-alerte-noeuds.service` and `.timer`), once at the
+start and once at the end of each of these:
+
+- the RPC does not answer, or answers for another chain;
+- no new block for more than 120 seconds;
+- a listed validator is absent from the last final commit;
+- the disk of the host is 80 % full.
+
+A message needs three rounds in a row, so a single missed block or a restart
+is silent. Install the script as `/usr/local/bin/xitchain-alerte-noeuds`
+(`0755`, root), the webhook as `/etc/xitchain/alerte-discord.url` (`0600`,
+root; systemd passes it as a credential) and `/etc/xitchain/alerte-noeuds.env`:
+
+```sh
+XITCHAIN_ALERTE_RPC=http://<rpc address>:<port>
+XITCHAIN_ALERTE_ACCES="le nœud sentry"
+XITCHAIN_ALERTE_RESEAU=testnet
+XITCHAIN_ALERTE_CHAINE=xitcoin-testnet-pq-1
+XITCHAIN_ALERTE_VALIDATEURS="<consensus address>=<name> ..."
+```
+
+Run it on two hosts: one next to the public node with the validator list, and
+one elsewhere that reads the public RPC without a list, so that the loss of
+either host is reported by the other.
+
 ## Network selection
 
 One process serves one network. `XITCOIN_BRIDGE_NETWORK` selects it once, at

@@ -1,0 +1,66 @@
+#!/bin/sh
+# Prévient le salon privé des admins quand un nœud ne répond plus, quand la
+# chaîne n'avance plus, quand un validateur ne signe plus et quand le disque de
+# cette machine se remplit : un message au début, un à la fin. Un message
+# n'est envoyé qu'après plusieurs passages de suite, et un envoi refusé est
+# refait au passage d'après.
+set -eu
+# RPC CometBFT à lire, et nom de cet accès dans les messages.
+RPC=${XITCHAIN_ALERTE_RPC:?}
+ACCES=${XITCHAIN_ALERTE_ACCES:-nœud}
+RESEAU=${XITCHAIN_ALERTE_RESEAU:-testnet}
+CHAINE=${XITCHAIN_ALERTE_CHAINE:?}
+# « ADRESSE=Nom ADRESSE=Nom » ; vide : les signatures ne sont pas surveillées.
+VALIDATEURS=${XITCHAIN_ALERTE_VALIDATEURS:-}
+DOSSIER=${XITCHAIN_ALERTE_DOSSIER:-/var/lib/xitchain-alerte-noeuds}
+PASSAGES=${XITCHAIN_ALERTE_PASSAGES:-3}
+BLOC_MAX=${XITCHAIN_ALERTE_BLOC_MAX:-120}
+DISQUE_MAX=${XITCHAIN_ALERTE_DISQUE_MAX:-80}
+URL=$(cat "${XITCHAIN_ALERTE_URL_FILE:-/etc/xitchain/alerte-discord.url}")
+mkdir -p "$DOSSIER"
+
+envoyer() {
+  corps=$(jq -nc --arg c "$1" '{content:$c, allowed_mentions:{parse:[]}}')
+  curl -fsS --max-time 20 -H 'Content-Type: application/json' -d "$corps" "$URL" >/dev/null
+}
+
+# signal NOM actif|calme TEXTE_DEBUT TEXTE_FIN
+signal() {
+  if [ "$2" = actif ]; then
+    [ -e "$DOSSIER/$1.envoye" ] && return 0
+    n=$(($(cat "$DOSSIER/$1.compte" 2>/dev/null || echo 0) + 1))
+    echo "$n" > "$DOSSIER/$1.compte"
+    [ "$n" -lt "$PASSAGES" ] || { envoyer "$3" && : > "$DOSSIER/$1.envoye"; } || true
+  else
+    rm -f "$DOSSIER/$1.compte"
+    [ ! -e "$DOSSIER/$1.envoye" ] || { envoyer "$4" && rm -f "$DOSSIER/$1.envoye"; } || true
+  fi
+}
+
+disque=$(df -P "$DOSSIER" | awk 'NR==2 {gsub(/%/, "", $5); print $5}')
+[ "$disque" -ge "$DISQUE_MAX" ] && etat=actif || etat=calme
+signal disque "$etat" "🚨 Xitchain $RESEAU : disque rempli à $disque % sur $(hostname)." "✅ Xitchain $RESEAU : disque à $disque % sur $(hostname)."
+
+etat=$(curl -fsS --max-time 10 "$RPC/status" 2>/dev/null | jq -er --arg c "$CHAINE" '.result | select(.node_info.network == $c) | .sync_info | select(.latest_block_height | test("^[1-9][0-9]*$")) | "\(.latest_block_height) \(.latest_block_time | sub("\\..*Z$"; "Z") | fromdateiso8601)"' 2>/dev/null) || etat=
+if [ -z "$etat" ]; then
+  signal acces actif "🚨 Xitchain $RESEAU : $ACCES ne répond plus." ""
+  exit 0
+fi
+signal acces calme "" "✅ Xitchain $RESEAU : $ACCES répond de nouveau."
+
+hauteur=${etat% *}
+age=$(($(date +%s) - ${etat#* }))
+if [ "$age" -gt "$BLOC_MAX" ]; then
+  signal arret actif "🚨 Xitchain $RESEAU : plus de nouveau bloc depuis $age secondes ($ACCES, bloc $hauteur)." ""
+  exit 0
+fi
+signal arret calme "" "✅ Xitchain $RESEAU : les blocs avancent de nouveau ($ACCES, bloc $hauteur)."
+
+[ -n "$VALIDATEURS" ] && [ "$hauteur" -gt 1 ] || exit 0
+# Le commit du dernier bloc n'est pas définitif : on lit celui d'avant.
+signatures=$(curl -fsS --max-time 10 "$RPC/commit?height=$((hauteur - 1))" 2>/dev/null | jq -er '.result.signed_header.commit.signatures | map(select(.block_id_flag == 2 or .block_id_flag == 3) | .validator_address) | join(" ")' 2>/dev/null) || exit 0
+for validateur in $VALIDATEURS; do
+  nom=${validateur#*=}
+  case " $signatures " in *" ${validateur%%=*} "*) etat=calme;; *) etat=actif;; esac
+  signal "signature-$nom" "$etat" "🚨 Xitchain $RESEAU : le validateur $nom ne signe plus les blocs." "✅ Xitchain $RESEAU : le validateur $nom signe de nouveau les blocs."
+done
