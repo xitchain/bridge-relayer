@@ -12,7 +12,7 @@ suspected key) therefore changes two rule sets that must stay identical:
 `src/signer-rotation-cli.js` prepares, signs and checks both approvals. It never
 sends a transaction and never prints key material.
 
-Two stolen keys are not a rotation: pause first (guardian), then rotate or use
+Two stolen keys are not a rotation: [pause first](BRIDGE_PAUSE.md) (guardian), then rotate or use
 the recovery path described in the contracts repository (`docs/BRIDGE_VAULT.md`).
 Recovery covers the loss of two keys.
 

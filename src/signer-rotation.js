@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 
-import { AbiCoder, TypedDataEncoder, getAddress, id, isAddress, keccak256, recoverAddress, toUtf8Bytes, concat, ZeroAddress } from "ethers";
+import { AbiCoder, TypedDataEncoder, getAddress, id, keccak256, toUtf8Bytes, concat } from "ethers";
 
+import { planChecks, recovered, sameSigners } from "./control-plan.js";
 import { NETWORKS } from "./network-identity.js";
 
 // Replacing bridge signers touches two independent rule sets that the same
@@ -20,7 +21,7 @@ export const ROTATION_PLAN_VERSION = 1;
 export const CHAIN_ACTION_UPDATE_ROUTE_CONFIG = "update_route_config";
 export const VAULT_ACTION_ROTATE_SIGNERS = id("ROTATE_SIGNERS");
 const CONTROL_DOMAIN_PREFIX = "xitcoin-bridge-control-v2";
-const DEAD_ADDRESS = "0x000000000000000000000000000000000000dEaD";
+const { fail, exactKeys, decimal, unix, exactAddress, signerSet } = planChecks("rotation plan");
 
 const CONTROL_TYPES = Object.freeze({
   Control: [
@@ -31,56 +32,6 @@ const CONTROL_TYPES = Object.freeze({
     { name: "deadline", type: "uint256" },
   ],
 });
-
-const DECIMAL = /^(0|[1-9][0-9]*)$/;
-
-function fail(message) {
-  throw new Error(`rotation plan: ${message}`);
-}
-
-function exactKeys(value, allowed, label) {
-  if (!value || typeof value !== "object" || Array.isArray(value)) fail(`${label} must be an object`);
-  for (const key of Object.keys(value)) if (!allowed.includes(key)) fail(`${label} has an unexpected field ${key}`);
-  for (const key of allowed) if (!Object.hasOwn(value, key)) fail(`${label} is missing ${key}`);
-  return value;
-}
-
-function decimal(value, label, { positive = true } = {}) {
-  if (typeof value !== "string" || !DECIMAL.test(value)) fail(`${label} must be a canonical decimal string`);
-  const number = BigInt(value);
-  if (positive && number <= 0n) fail(`${label} must be positive`);
-  return number;
-}
-
-function unix(value, label) {
-  const number = decimal(value, label);
-  if (number > BigInt(Number.MAX_SAFE_INTEGER)) fail(`${label} is too large`);
-  return Number(number);
-}
-
-// Addresses are kept exactly as written: the chain's payload hash covers the
-// strings, so a plan must carry the bytes that will be submitted.
-function exactAddress(value, label) {
-  if (typeof value !== "string" || value !== value.trim() || !isAddress(value) || !/^0x[0-9a-fA-F]{40}$/.test(value)) {
-    fail(`${label} must be a 0x address`);
-  }
-  const canonical = getAddress(value);
-  if (canonical === ZeroAddress || canonical === getAddress(DEAD_ADDRESS)) fail(`${label} must not be the zero or dead address`);
-  return value;
-}
-
-function signerSet(values, label) {
-  if (!Array.isArray(values) || values.length !== 3) fail(`${label} must list exactly three signers`);
-  const exact = values.map((value, index) => exactAddress(value, `${label}[${index}]`));
-  if (new Set(exact.map((value) => getAddress(value))).size !== 3) fail(`${label} must be three distinct addresses`);
-  return exact;
-}
-
-function sameSet(left, right) {
-  const a = left.map((value) => getAddress(value)).sort();
-  const b = right.map((value) => getAddress(value)).sort();
-  return a.every((value, index) => value === b[index]);
-}
 
 // Validates a plan's shape and invariants and returns it normalized. It never
 // reads digests from the plan.
@@ -95,13 +46,13 @@ export function validateRotationPlan(input) {
   const vault = exactAddress(plan.vault, "vault");
   const currentSigners = signerSet(plan.currentSigners, "current signers");
   const newSigners = signerSet(plan.newSigners, "new signers");
-  if (sameSet(currentSigners, newSigners)) fail("new signers are the current signers");
+  if (sameSigners(currentSigners, newSigners)) fail("new signers are the current signers");
 
   const chain = exactKeys(plan.chain, ["routeConfig", "nonce", "notBeforeUnix", "expiresUnix"], "chain");
   const config = exactKeys(chain.routeConfig, ["route_id", "bridge_signers", "guardian", "max_transfer_amount", "daily_limit", "max_outstanding_amount", "enabled", "source_chain_id"], "chain route config");
   if (config.route_id !== plan.routeId) fail("chain route config is not for this route");
   const configSigners = signerSet(config.bridge_signers, "chain route config signers");
-  if (!sameSet(configSigners, currentSigners)) fail("chain route config signers are not the current signers");
+  if (!sameSigners(configSigners, currentSigners)) fail("chain route config signers are not the current signers");
   const chainGuardian = exactAddress(config.guardian, "chain guardian");
   decimal(config.max_transfer_amount, "max transfer amount");
   decimal(config.daily_limit, "daily limit");
@@ -173,11 +124,11 @@ export function vaultSignersPayloadHash(signers) {
   return keccak256(AbiCoder.defaultAbiCoder().encode(["address[3]"], [signers.map((value) => getAddress(value))]));
 }
 
-export function vaultControlDigest({ cronosChainId, vault, payloadHash, nonce, signerSetVersion, deadline }) {
+export function vaultControlDigest({ cronosChainId, vault, action, payloadHash, nonce, signerSetVersion, deadline }) {
   return TypedDataEncoder.hash(
     { name: "Xitcoin Cronos Bridge Vault", version: "1", chainId: cronosChainId, verifyingContract: getAddress(vault) },
     CONTROL_TYPES,
-    { action: VAULT_ACTION_ROTATE_SIGNERS, payloadHash, nonce: BigInt(nonce), signerSetVersion: BigInt(signerSetVersion), deadline: BigInt(deadline) },
+    { action, payloadHash, nonce: BigInt(nonce), signerSetVersion: BigInt(signerSetVersion), deadline: BigInt(deadline) },
   );
 }
 
@@ -199,6 +150,7 @@ export function rotationDigests(input) {
   const vault = vaultControlDigest({
     cronosChainId: plan.cronosChainId,
     vault: plan.vault,
+    action: VAULT_ACTION_ROTATE_SIGNERS,
     payloadHash: vaultPayloadHash,
     nonce: plan.cronos.nonce,
     signerSetVersion: plan.cronos.signerSetVersion,
@@ -226,14 +178,6 @@ export function describeRotation(input) {
     vaultSignerSetVersion: plan.cronos.signerSetVersion,
     vaultApprovalDeadline: new Date(Number(plan.cronos.deadline) * 1000).toISOString(),
   };
-}
-
-function recovered(digest, signature) {
-  try {
-    return getAddress(recoverAddress(digest, signature));
-  } catch {
-    return null;
-  }
 }
 
 // Checks a set of approvals against the plan: each must come from a current

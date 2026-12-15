@@ -1,10 +1,11 @@
 #!/usr/bin/env node
-import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { Interface, getAddress } from "ethers";
 
+import { hours, one, options, origins, readJson, readRoute, readVault as readVaultOrigins, routeConfigOf } from "./control-origins.js";
+import { sameSigners } from "./control-plan.js";
 import { NETWORK } from "./network-identity.js";
 import { createEncryptedKeystoreDigestSigner } from "./secure-keystore.js";
 import { loadSignerConfig } from "./signer-bootstrap.js";
@@ -37,7 +38,6 @@ const VAULT = new Interface([
   "function executeSignerRotation(uint256 queuedNonce)",
 ]);
 const QUEUE_STATES = ["none", "waiting", "ready", "expired"];
-const MAX_RESPONSE_BYTES = 1_048_576;
 
 function usage() {
   return [
@@ -49,81 +49,8 @@ function usage() {
   ].join("\n");
 }
 
-function options(args) {
-  const result = {};
-  for (let index = 0; index < args.length; index += 2) {
-    const key = args[index];
-    const value = args[index + 1];
-    if (!key?.startsWith("--") || value === undefined) throw new Error(usage());
-    const name = key.slice(2);
-    (result[name] ??= []).push(value);
-  }
-  return result;
-}
-
-function one(values, label) {
-  if (!values || values.length !== 1) throw new Error(`exactly one --${label} is required`);
-  return values[0];
-}
-
-function origins(values, label) {
-  if (!values || values.length < 2) throw new Error(`at least two --${label} origins are required`);
-  for (const value of values) {
-    const url = new URL(value);
-    const loopback = ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname);
-    if (url.protocol !== "https:" && !(url.protocol === "http:" && loopback)) throw new Error(`--${label} must be https or loopback http`);
-  }
-  return values;
-}
-
-async function boundedJson(response, label) {
-  if (!response.ok) throw new Error(`${label} answered HTTP ${response.status}`);
-  const body = await response.text();
-  if (Buffer.byteLength(body) > MAX_RESPONSE_BYTES) throw new Error(`${label} answer is too large`);
-  return JSON.parse(body);
-}
-
-async function readRoute(restUrls) {
-  const answers = await Promise.all(restUrls.map(async (base) => {
-    const url = new URL(`/xitcoin/bridge/v1/routes/${NETWORK.routeId}`, base);
-    const body = await boundedJson(await fetch(url, { signal: AbortSignal.timeout(15_000) }), "Xitcoin REST");
-    const route = body.route;
-    if (!route || route.route_id !== NETWORK.routeId) throw new Error("Xitcoin REST returned another route");
-    return {
-      route_id: route.route_id,
-      bridge_signers: route.bridge_signers,
-      guardian: route.guardian,
-      max_transfer_amount: route.max_transfer_amount,
-      daily_limit: route.daily_limit,
-      max_outstanding_amount: route.max_outstanding_amount,
-      enabled: route.enabled,
-      source_chain_id: route.source_chain_id,
-      paused: route.paused,
-      signer_set_version: route.signer_set_version,
-      control_nonce: route.control_nonce,
-    };
-  }));
-  const first = JSON.stringify(answers[0]);
-  if (answers.some((answer) => JSON.stringify(answer) !== first)) throw new Error("Xitcoin origins disagree on the route");
-  return answers[0];
-}
-
-async function rpc(url, method, params) {
-  const body = await boundedJson(await fetch(url, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
-    signal: AbortSignal.timeout(15_000),
-  }), "Cronos RPC");
-  if (body.error) throw new Error(`Cronos RPC error ${body.error.code}`);
-  return body.result;
-}
-
-async function readVault(rpcUrls, vault) {
-  const answers = await Promise.all(rpcUrls.map(async (url) => {
-    const chainId = BigInt(await rpc(url, "eth_chainId", []));
-    if (chainId !== NETWORK.cronosChainIdBig) throw new Error("Cronos RPC is on another chain");
-    const call = async (name) => VAULT.decodeFunctionResult(name, await rpc(url, "eth_call", [{ to: vault, data: VAULT.encodeFunctionData(name, []) }, "latest"]));
+function readVault(rpcUrls, vault) {
+  return readVaultOrigins(rpcUrls, vault, VAULT, async (call) => {
     const [signers] = await call("signers");
     const [guardian] = await call("guardian");
     const [recoveryAdmin] = await call("recoveryAdmin");
@@ -147,34 +74,17 @@ async function readVault(rpcUrls, vault) {
         state: QUEUE_STATES[Number(queued.state)] ?? "unknown",
       },
     };
-  }));
-  const first = JSON.stringify(answers[0]);
-  if (answers.some((answer) => JSON.stringify(answer) !== first)) throw new Error("Cronos origins disagree on the vault");
-  return answers[0];
-}
-
-async function readJson(path, label) {
-  const body = await readFile(path, "utf8");
-  if (Buffer.byteLength(body) > MAX_RESPONSE_BYTES) throw new Error(`${label} is too large`);
-  return JSON.parse(body);
-}
-
-function sameSigners(left, right) {
-  const a = left.map((value) => getAddress(value)).sort();
-  const b = right.map((value) => getAddress(value)).sort();
-  return a.length === b.length && a.every((value, index) => value === b[index]);
+  });
 }
 
 async function prepare(args) {
-  const opts = options(args);
+  const opts = options(args, usage());
   const restUrls = origins(opts["xitcoin-rest"], "xitcoin-rest");
   const rpcUrls = origins(opts["cronos-rpc"], "cronos-rpc");
   const vault = getAddress(one(opts.vault, "vault"));
   const newSigners = one(opts.new, "new").split(",");
-  const approvalHours = Number(opts["approval-hours"]?.[0] ?? 24);
-  const windowHours = Number(opts["chain-window-hours"]?.[0] ?? 72);
-  if (!Number.isInteger(approvalHours) || approvalHours < 1 || approvalHours > 168) throw new Error("--approval-hours must be 1 to 168");
-  if (!Number.isInteger(windowHours) || windowHours < 1 || windowHours > 720) throw new Error("--chain-window-hours must be 1 to 720");
+  const approvalHours = hours(opts["approval-hours"], "approval-hours", 24, 168);
+  const windowHours = hours(opts["chain-window-hours"], "chain-window-hours", 72, 720);
 
   const [route, onVault] = await Promise.all([readRoute(restUrls), readVault(rpcUrls, vault)]);
   if (!sameSigners(route.bridge_signers, onVault.signers)) throw new Error("the chain and the vault do not have the same signers: resolve that first");
@@ -194,16 +104,7 @@ async function prepare(args) {
     currentSigners: route.bridge_signers,
     newSigners,
     chain: {
-      routeConfig: {
-        route_id: route.route_id,
-        bridge_signers: route.bridge_signers,
-        guardian: route.guardian,
-        max_transfer_amount: route.max_transfer_amount,
-        daily_limit: route.daily_limit,
-        max_outstanding_amount: route.max_outstanding_amount,
-        enabled: route.enabled,
-        source_chain_id: route.source_chain_id,
-      },
+      routeConfig: routeConfigOf(route),
       nonce: (BigInt(route.control_nonce) + 1n).toString(),
       notBeforeUnix: String(notBefore),
       expiresUnix: String(deadline + Number(onVault.limitIncreaseDelay) + windowHours * 3600),
@@ -278,7 +179,7 @@ async function check(args) {
   const [planPath, ...rest] = args;
   if (!planPath) throw new Error(usage());
   const plan = validateRotationPlan(await readJson(planPath, "plan"));
-  const opts = options(rest);
+  const opts = options(rest, usage());
   const [route, onVault] = await Promise.all([
     readRoute(origins(opts["xitcoin-rest"], "xitcoin-rest")),
     readVault(origins(opts["cronos-rpc"], "cronos-rpc"), plan.vault),

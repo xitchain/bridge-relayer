@@ -15,6 +15,7 @@
     "signer:start": "node src/signer-cli.js",
     "signer:journal": "node src/signer-journal-cli.js",
     "signer:rotation": "node src/signer-rotation-cli.js",
+    "bridge:pause": "node src/bridge-pause-cli.js",
     "coordinator:start": "node src/coordinator-cli.js",
     "coordinator:store": "node src/relay-store-cli.js",
     "submitter:check": "node src/submitter-cli.js check",
