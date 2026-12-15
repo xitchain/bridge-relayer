@@ -91,6 +91,9 @@ run against (`XITCOIND_BIN`; locally they are skipped without it).
 See [`docs/PROTOCOL.md`](docs/PROTOCOL.md) and
 [`docs/OPERATIONS.md`](docs/OPERATIONS.md).
 
+Replacing a bridge signer, on the chain and on the vault together:
+[`docs/SIGNER_ROTATION.md`](docs/SIGNER_ROTATION.md) (`npm run signer:rotation`).
+
 The public destination submitters use strict root-owned manifests, immutable
 release binding and offline checks for `xitcoin` and `cronos`. `disabled` is the
 default for both. An explicit `testnet` manifest enables the
