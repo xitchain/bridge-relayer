@@ -167,7 +167,8 @@ assert that an on-disk lifecycle store remains unchanged.
 
 `BroadcastLedger` is one exact-schema SQLite database per destination
 submitter account. It reuses the private-path checks of the offline journals
-(Linux service identity `xitcoin-bridge-submitter-<destination>`, private
+(Linux service identity `xitcoin-bridge-submitter-<destination>`, on the mainnet
+`xitchain-relais-<destination>`, private
 service-owned parent, `O_NOFOLLOW` traversal, inode rechecks), immediate
 transactions, `synchronous=FULL` and WAL. Exclusive creation initializes it;
 reopening requires the identical table DDL, constraints, triggers, version and

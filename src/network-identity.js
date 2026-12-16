@@ -12,16 +12,19 @@ import { id } from "ethers";
 //
 // `signerPorts` are the loopback ports of signers 1 to 3. They differ between the
 // networks, so that both bridges can run on the same servers and neither
-// coordinator can reach the other network's signers.
-const profile = ({ mode, cronosChainId, xitcoinChainId, routeLabel, signerPorts }) => Object.freeze({ mode, cronosChainId,
+// coordinator can reach the other network's signers. `submitterUser` begins the
+// name of the system account of each submitter, followed by its destination: one
+// network's submitters never run as, or read the keys of, the other's.
+const profile = ({ mode, cronosChainId, xitcoinChainId, routeLabel, signerPorts, submitterUser }) => Object.freeze({ mode, cronosChainId,
   cronosChainIdText: String(cronosChainId), cronosChainIdBig: BigInt(cronosChainId), xitcoinChainId, routeLabel, routeId: id(routeLabel),
-  signerPorts: Object.freeze(signerPorts) });
+  signerPorts: Object.freeze(signerPorts), submitterUser });
 
 export const NETWORKS = Object.freeze({
   testnet: profile({ mode: "testnet", cronosChainId: 338, xitcoinChainId: "xitcoin-testnet-pq-1",
-    routeLabel: "XTC:CRONOS-TESTNET:338:XITCOIN-TESTNET-PQ-1", signerPorts: [43_101, 43_102, 43_103] }),
+    routeLabel: "XTC:CRONOS-TESTNET:338:XITCOIN-TESTNET-PQ-1", signerPorts: [43_101, 43_102, 43_103],
+    submitterUser: "xitcoin-bridge-submitter-" }),
   mainnet: profile({ mode: "mainnet", cronosChainId: 25, xitcoinChainId: "xitcoin", routeLabel: "XTC:CRONOS:25:XITCOIN",
-    signerPorts: [44_101, 44_102, 44_103] }),
+    signerPorts: [44_101, 44_102, 44_103], submitterUser: "xitchain-relais-" }),
 });
 
 export function selectNetwork(name) {

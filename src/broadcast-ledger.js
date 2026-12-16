@@ -318,7 +318,7 @@ export class BroadcastLedger {
       this.#binding = ledgerBinding(binding);
       this.#destination = binding.destination;
       const owner = identity();
-      if (owner.username !== `xitcoin-bridge-submitter-${this.#destination}`
+      if (owner.username !== `${NETWORK.submitterUser}${this.#destination}`
           || !Number.isSafeInteger(owner.uid) || owner.uid <= 0 || owner.uid !== process.geteuid()) throw failure();
       this.#path = new PrivateJournalPath(path, owner.uid, stat);
       this.#database = new DatabaseSync(this.#path.path, { timeout: 1000 });

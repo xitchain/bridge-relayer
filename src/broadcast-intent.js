@@ -3,6 +3,7 @@ import { lstatSync } from "node:fs";
 import { userInfo } from "node:os";
 import { PrivateJournalPath } from "./journal-path.js";
 import { validateSubmitterManifest } from "./submitter-manifest.js";
+import { NETWORK } from "./network-identity.js";
 
 const digest = (value) => typeof value === "string" && /^0x[0-9a-f]{64}$/.test(value);
 const failure = () => new Error("broadcast intent unavailable or conflicting");
@@ -35,7 +36,7 @@ export class BroadcastIntentJournal {
     try {
       const manifest = validateSubmitterManifest(config);
       const owner = identity();
-      if (owner.username !== `xitcoin-bridge-submitter-${manifest.destination}`
+      if (owner.username !== `${NETWORK.submitterUser}${manifest.destination}`
           || !Number.isSafeInteger(owner.uid) || owner.uid <= 0 || owner.uid !== process.geteuid()) throw failure();
       this.#binding = JSON.stringify({ schemaVersion: 1, manifest, chainSchema: CHAIN_SCHEMA });
       this.#path = new PrivateJournalPath(path, owner.uid, stat);

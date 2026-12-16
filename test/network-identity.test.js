@@ -33,6 +33,8 @@ test("both identities are pinned and share nothing", () => {
   for (const key of Object.keys(testnet)) assert.notEqual(testnet[key], mainnet[key], key);
   assert.deepEqual(testnet.signerPorts, [43_101, 43_102, 43_103]);
   assert.deepEqual(mainnet.signerPorts, [44_101, 44_102, 44_103]);
+  assert.equal(testnet.submitterUser, "xitcoin-bridge-submitter-");
+  assert.equal(mainnet.submitterUser, "xitchain-relais-");
 });
 
 test("no source file carries its own network identity", () => {

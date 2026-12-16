@@ -69,7 +69,8 @@ validates digest syntax. It does not store signed bytes, allocate nonces, verify
 quorum or approvals, or complete transfers.
 It is not imported by startup and does not modify the existing RelayStore.
 Linux journal access requires the service identity
-`xitcoin-bridge-submitter-<destination>`, a private service-owned parent, and
+`xitcoin-bridge-submitter-<destination>` (`xitchain-relais-<destination>` on the
+mainnet, `src/network-identity.js`), a private service-owned parent, and
 root/service-owned ancestors with no group/world write permissions, including
 higher ancestors. Symlinks, nonregular files, hard links, foreign owners and
 nonprivate database/sidecar files are rejected. Exclusive creation uses mode
