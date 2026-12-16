@@ -31,6 +31,8 @@ test("both identities are pinned and share nothing", () => {
   assert.equal(mainnet.cronosChainIdBig, CRONOS_MAINNET_CHAIN_ID);
   assert.equal(mainnet.routeId, "0x06ea306c4bcbb00ceb2c987f7cc99800b5eef7b11990107f0a877f84811ff890");
   for (const key of Object.keys(testnet)) assert.notEqual(testnet[key], mainnet[key], key);
+  assert.deepEqual(testnet.signerPorts, [43_101, 43_102, 43_103]);
+  assert.deepEqual(mainnet.signerPorts, [44_101, 44_102, 44_103]);
 });
 
 test("no source file carries its own network identity", () => {
@@ -60,6 +62,7 @@ import { NETWORK, NETWORKS } from "./network-identity.js";
 import { parseSubmitterManifest } from "./submitter-manifest.js";
 import { CronosRpcQuorum } from "./cronos-rpc.js";
 import { buildXitcoinSignDoc, encodeSubmitAttestation, XITCOIN_CHAIN_SCHEMA_COMMIT } from "./xitcoin-transaction.js";
+import { createCredentialedSignerClients } from "./coordinator-transport.js";
 import { SigningKey, computeAddress } from "ethers";
 import { evmAddressToBech32 } from "./address.js";
 const other = NETWORK === NETWORKS.mainnet ? NETWORKS.testnet : NETWORKS.mainnet;
@@ -95,6 +98,10 @@ const doc = (chainId) => buildXitcoinSignDoc({ messageBytes: encodeSubmitAttesta
   publicKey: key.compressedPublicKey, accountNumber: "1", sequence: "1", gasLimit: "400000", feeAmount: "1000", chainId });
 doc(NETWORK.xitcoinChainId);
 assert.throws(() => doc(other.xitcoinChainId));
+const transports = (n) => createCredentialedSignerClients({ signers: n.signerPorts.map((port, i) => ({ identity: "signer-" + (i + 1),
+  url: "http://127.0.0.1:" + port + "/v1/approve" })), credentialsDirectory: "/c", loadHeader: async () => async () => "", clientFactory: (value) => value });
+assert.equal((await transports(NETWORK)).length, 3);
+await assert.rejects(transports(other), /port is invalid/);
 console.log("ok " + NETWORK.mode);
 `;
 

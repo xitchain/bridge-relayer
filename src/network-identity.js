@@ -9,13 +9,19 @@ import { id } from "ethers";
 //
 // `routeId` is both the Xitcoin route and the Cronos vault route, the keccak256
 // of the route label. The mainnet vault and the mainnet genesis must carry it.
-const profile = ({ mode, cronosChainId, xitcoinChainId, routeLabel }) => Object.freeze({ mode, cronosChainId,
-  cronosChainIdText: String(cronosChainId), cronosChainIdBig: BigInt(cronosChainId), xitcoinChainId, routeLabel, routeId: id(routeLabel) });
+//
+// `signerPorts` are the loopback ports of signers 1 to 3. They differ between the
+// networks, so that both bridges can run on the same servers and neither
+// coordinator can reach the other network's signers.
+const profile = ({ mode, cronosChainId, xitcoinChainId, routeLabel, signerPorts }) => Object.freeze({ mode, cronosChainId,
+  cronosChainIdText: String(cronosChainId), cronosChainIdBig: BigInt(cronosChainId), xitcoinChainId, routeLabel, routeId: id(routeLabel),
+  signerPorts: Object.freeze(signerPorts) });
 
 export const NETWORKS = Object.freeze({
   testnet: profile({ mode: "testnet", cronosChainId: 338, xitcoinChainId: "xitcoin-testnet-pq-1",
-    routeLabel: "XTC:CRONOS-TESTNET:338:XITCOIN-TESTNET-PQ-1" }),
-  mainnet: profile({ mode: "mainnet", cronosChainId: 25, xitcoinChainId: "xitcoin", routeLabel: "XTC:CRONOS:25:XITCOIN" }),
+    routeLabel: "XTC:CRONOS-TESTNET:338:XITCOIN-TESTNET-PQ-1", signerPorts: [43_101, 43_102, 43_103] }),
+  mainnet: profile({ mode: "mainnet", cronosChainId: 25, xitcoinChainId: "xitcoin", routeLabel: "XTC:CRONOS:25:XITCOIN",
+    signerPorts: [44_101, 44_102, 44_103] }),
 });
 
 export function selectNetwork(name) {

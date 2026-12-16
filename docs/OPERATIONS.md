@@ -67,6 +67,9 @@ Operators must never delete a pending database merely to clear an error.
 
 ## Signer transport
 
+- The coordinator reaches signers 1 to 3 on fixed loopback ports, pinned per
+  network in `src/network-identity.js`: 43101 to 43103 on the testnet, 44101 to
+  44103 on the mainnet. It refuses any other port.
 - Give every signer endpoint a stable, unique operator identity and an
   independent HTTPS origin.
 - Never embed credentials in signer URLs; inject authentication in a private
