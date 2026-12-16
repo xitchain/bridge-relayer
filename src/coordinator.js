@@ -290,7 +290,9 @@ export async function runApprovalOnlyCycle({
   approvalWindowSeconds = 300,
   nowUnix = Math.floor(Date.now() / 1000),
   startHeights = { cronos: 1, xitcoin: 1 },
-  maxBatch = 100,
+  // Per chain: a Cronos range is one log query, an Xitcoin range is read block
+  // by block. A shared limit would keep the scan slower than Cronos itself.
+  maxBatches = { cronos: 500, xitcoin: 100 },
   maximumApprovals = 100,
   verifyRetired,
 }) {
@@ -306,8 +308,8 @@ export async function runApprovalOnlyCycle({
     xitcoinChainIds: [xitcoinChainId], cronosVaults: [cronosVault], maximumAmount, maximumDeadlineSeconds: window });
 
   const scans = {
-    cronos: await scanFinalizedBatch({ watcher: cronosWatcher, store, sourceChain: "cronos", startHeight: startHeights.cronos, maxBatch }),
-    xitcoin: await scanFinalizedBatch({ watcher: xitcoinWatcher, store, sourceChain: "xitcoin", startHeight: startHeights.xitcoin, maxBatch }),
+    cronos: await scanFinalizedBatch({ watcher: cronosWatcher, store, sourceChain: "cronos", startHeight: startHeights.cronos, maxBatch: maxBatches.cronos }),
+    xitcoin: await scanFinalizedBatch({ watcher: xitcoinWatcher, store, sourceChain: "xitcoin", startHeight: startHeights.xitcoin, maxBatch: maxBatches.xitcoin }),
   };
   const build = (transfer, deadlineUnix) => buildTransferApprovalRequest({ transfer: { ...transfer, state: "finalized" },
     routeId, cronosRouteId, cronosChainId, cronosVault, xitcoinChainId, signerSetVersion, deadlineUnix });

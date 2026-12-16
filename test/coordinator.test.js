@@ -44,6 +44,19 @@ test("scan loop finalizes observations and advances a canonical checkpoint", asy
   store.close();
 });
 
+test("each chain is scanned with its own batch", async () => {
+  const store = new RelayStore();
+  const quiet = watcher({ async latestFinalizedHeight() { return 10_000; }, async events() { return []; } });
+  const cycle = (options) => runApprovalOnlyCycle({ store, cronosWatcher: quiet, xitcoinWatcher: quiet, clients: [], authorizedSigners: [],
+    routeId: XITCOIN_TESTNET_ROUTE_ID, cronosRouteId: routeBytes, cronosChainId: 338, cronosVault: vault, xitcoinChainId: "xitcoin-testnet-pq-1",
+    maximumAmount: "10", ...options });
+  const first = await cycle({ maxBatches: { cronos: 400, xitcoin: 90 } });
+  assert.deepEqual([first.scans.cronos.to, first.scans.xitcoin.to], [400, 90]);
+  const second = await cycle({});
+  assert.deepEqual([second.scans.cronos.to, second.scans.xitcoin.to], [900, 190]);
+  store.close();
+});
+
 test("maps an exact Cronos event to one canonical inbound approval request", () => {
   const store = new RelayStore();
   const depositId = `0x${"44".repeat(32)}`;

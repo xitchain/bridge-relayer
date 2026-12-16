@@ -46,7 +46,7 @@ export class SignedIntentJournal {
       const manifest = validateSubmitterManifest(config);
       if (manifest.destination !== "cronos") throw failure();
       const owner = identity();
-      if (owner.username !== `xitcoin-bridge-submitter-${manifest.destination}`
+      if (owner.username !== `${NETWORK.submitterUser}${manifest.destination}`
           || !Number.isSafeInteger(owner.uid) || owner.uid <= 0 || owner.uid !== process.geteuid()) throw failure();
       this.#binding = JSON.stringify({ schemaVersion: 1, kind: "offline_cronos_signed_custody", manifest, chainSchema: CHAIN_SCHEMA });
       this.#path = new PrivateJournalPath(path, owner.uid, stat);

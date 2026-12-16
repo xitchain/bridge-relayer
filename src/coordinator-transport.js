@@ -2,6 +2,7 @@ import { isAbsolute, join } from "node:path";
 
 import { RemoteSignerClient } from "./approvals.js";
 import { createBearerCredentialHeader } from "./secure-keystore.js";
+import { NETWORK } from "./network-identity.js";
 import { nodeFetch } from "./node-fetch.js";
 
 function credentialDirectory(value) {
@@ -23,7 +24,7 @@ function signerDefinitions(values) {
       throw new Error("signer transport must use the canonical loopback endpoint");
     }
     const port = Number(url.port);
-    if (port !== 43_101 + offset || ports.has(port)) throw new Error("signer transport port is invalid");
+    if (port !== NETWORK.signerPorts[offset] || ports.has(port)) throw new Error("signer transport port is invalid");
     ports.add(port);
     return Object.freeze({ identity, url: url.toString() });
   });

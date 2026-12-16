@@ -52,7 +52,7 @@ test("composes watchers, authenticated signers and an approval-only cycle", asyn
     makeSignerClients: async (options) => { calls.push(["signers", options.credentialsDirectory]); return [1, 2, 3].map(() => ({ async policy() { return { maximumAmount: "1000000000000000000000", maximumDeadlineSeconds: 900 }; } })); },
     makeCronosWatcher: (options) => ({ type: "cronos", options }), makeXitcoinWatcher: (options) => ({ type: "xitcoin", options }),
     makeStore: (path) => { calls.push(["store", path]); return store; },
-    runCycle: async (options) => { calls.push(["cycle", options.clients.length, options.verifyRetired, options.maximumAmount]); return { mode: "approval_only", approved: 0, submissions: 0 }; },
+    runCycle: async (options) => { calls.push(["cycle", options.clients.length, options.verifyRetired, options.maximumAmount]); assert.deepEqual(options.maxBatches, { cronos: 100, xitcoin: 100 }); return { mode: "approval_only", approved: 0, submissions: 0 }; },
     makeRetirementVerifier: (options) => { calls.push(["retirement", options]); return "verify-retired"; },
   });
   const report = await runtime.runOnce();
