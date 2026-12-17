@@ -2,6 +2,7 @@
 import { realpathSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { TransportError } from "./bounded-transport.js";
 import { buildApprovalOnlyCoordinator, loadCoordinatorConfig, verifyCoordinatorRelease } from "./coordinator-bootstrap.js";
 
 const CODE = /^[a-z][a-z0-9_]{0,63}$/;
@@ -42,6 +43,28 @@ export function logCycleReport(report, { stdout = process.stdout, stderr = proce
       attempts: item.attempts, retryAt: item.retryAt, ...(item.refusals ? { refusals: item.refusals } : {}) })) } : {}) });
 }
 
+// Consecutive cycles an unreachable or slow origin may cost before the process
+// stops, so a lasting outage is still seen by the service monitor.
+export const MAXIMUM_TRANSPORT_FAILURES = 8;
+
+// Only a transport failure is waited for: the cycle took nothing from it, and
+// the next one starts again from the durable store, as a restart would. Every
+// other failure stops the process at once.
+export async function runCycles({ runtime, cycleIntervalMs, stopping, wait = delay, report = logCycleReport,
+  log = (value) => write(process.stderr, value) }) {
+  let failures = 0;
+  while (!stopping()) {
+    try {
+      report(await runtime.runOnce());
+      failures = 0;
+    } catch (error) {
+      if (!(error instanceof TransportError) || ++failures >= MAXIMUM_TRANSPORT_FAILURES) throw error;
+      log({ event: "cycle_retried", reason: stopReason(error), failures });
+    }
+    if (!stopping()) await wait(cycleIntervalMs);
+  }
+}
+
 // The phase that failed, for the stop line.
 let stage = "configuration";
 
@@ -61,10 +84,7 @@ async function main() {
   write(process.stdout, { ready: true, mode: "approval_only", releaseCommit: config.releaseCommit });
   stage = "cycle";
   try {
-    while (!stopping) {
-      logCycleReport(await runtime.runOnce());
-      if (!stopping) await delay(config.cycleIntervalMs);
-    }
+    await runCycles({ runtime, cycleIntervalMs: config.cycleIntervalMs, stopping: () => stopping });
   } finally {
     runtime.close();
   }

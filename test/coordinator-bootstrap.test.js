@@ -131,3 +131,34 @@ test("the coordinator refuses to start unless the signers apply its amount ceili
     await assert.rejects(anonymous.policy());
   } finally { for (const server of servers) server.close(); }
 });
+
+test("an unreachable origin costs a cycle, a lasting outage or any other failure stops the coordinator", async () => {
+  const { runCycles, MAXIMUM_TRANSPORT_FAILURES } = await import("../src/coordinator-cli.js");
+  const { TransportError } = await import("../src/bounded-transport.js");
+  const { FinalityViolation } = await import("../src/watchers.js");
+  const play = async (steps) => {
+    const logs = [], reports = []; let calls = 0, waits = 0;
+    const runtime = { async runOnce() { const step = steps[calls++]; if (step instanceof Error) throw step; return step; } };
+    const run = runCycles({ runtime, cycleIntervalMs: 15_000, stopping: () => calls >= steps.length,
+      wait: async (ms) => { assert.equal(ms, 15_000); waits += 1; }, report: (value) => reports.push(value), log: (value) => logs.push(value) });
+    const error = await run.then(() => undefined, (failure) => failure);
+    return { error, calls, waits, logs, reports };
+  };
+  const slow = () => new TransportError("timeout");
+
+  const passing = await play([slow(), new TransportError("http_status", undefined, 502), "ok"]);
+  assert.equal(passing.error, undefined);
+  assert.deepEqual(passing.logs, [{ event: "cycle_retried", reason: "timeout", failures: 1 }, { event: "cycle_retried", reason: "http_status", failures: 2 }]);
+  assert.deepEqual([passing.reports, passing.waits], [["ok"], 2]);
+
+  // A good cycle clears the count; the limit is on failures in a row.
+  const almost = Array.from({ length: MAXIMUM_TRANSPORT_FAILURES - 1 }, slow);
+  assert.equal((await play([...almost, "ok", ...almost, "ok"])).error, undefined);
+  const lasting = await play([...almost, slow(), "never reached"]);
+  assert.deepEqual([lasting.error.code, lasting.calls], ["timeout", MAXIMUM_TRANSPORT_FAILURES]);
+
+  for (const failure of [new FinalityViolation("hash changed"), new Error("RPC disagreement")]) {
+    const stopped = await play([failure, "never reached"]);
+    assert.deepEqual([stopped.error, stopped.calls, stopped.logs.length], [failure, 1, 0]);
+  }
+});

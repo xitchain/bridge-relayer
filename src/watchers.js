@@ -39,6 +39,17 @@ export class FinalityViolation extends Error {
   }
 }
 
+// A provider behind a load balancer may answer one block lower than a moment
+// before. The range chosen on the first answer is then not finalized yet:
+// nothing is read, and the same range is asked again on the next cycle.
+export class RangeNotFinalized extends FinalityViolation {
+  constructor(message) {
+    super(message);
+    this.name = "RangeNotFinalized";
+    this.code = "range_not_finalized";
+  }
+}
+
 export class SourceWatcher {
   async latestFinalizedHeight() { throw new Error("latestFinalizedHeight must be implemented"); }
   async events() { throw new Error("events must be implemented"); }
@@ -107,7 +118,7 @@ export class CronosFinalizedWatcher extends SourceWatcher {
     const from = integer(fromHeight, "from height");
     const to = integer(toHeight, "to height");
     if (to < from || to - from + 1 > this.maxBatch) throw new Error("invalid Cronos scan range");
-    if (to > await this.latestFinalizedHeight()) throw new FinalityViolation("requested Cronos range is not finalized");
+    if (to > await this.latestFinalizedHeight()) throw new RangeNotFinalized("requested Cronos range is not finalized");
     const filter = { address: this.vault, topics: [depositTopic], fromBlock: from, toBlock: to };
     const batches = await Promise.all(this.providers.map((provider) => provider.getLogs(filter)));
     requireAgreement(batches.map((logs) => logs.map((log) => ({
@@ -206,7 +217,7 @@ export class XitcoinFinalizedWatcher extends SourceWatcher {
     const from = integer(fromHeight, "from height");
     const to = integer(toHeight, "to height");
     if (to < from || to - from + 1 > this.maxBatch) throw new Error("invalid Xitcoin scan range");
-    if (to > await this.latestFinalizedHeight()) throw new FinalityViolation("requested Xitcoin range is not finalized");
+    if (to > await this.latestFinalizedHeight()) throw new RangeNotFinalized("requested Xitcoin range is not finalized");
     const batches = await Promise.all(this.clients.map((client) => client.outboundTransfers(from, to)));
     return requireAgreement(batches.map((batch) => batch.map((event) => this.normalize(event))), "Xitcoin outbound events");
   }

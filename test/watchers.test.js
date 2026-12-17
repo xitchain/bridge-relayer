@@ -5,8 +5,10 @@ import { Interface, id } from "ethers";
 import {
   CronosFinalizedWatcher,
   FinalityViolation,
+  RangeNotFinalized,
   XitcoinFinalizedWatcher,
 } from "../src/watchers.js";
+import { scanFinalizedBatch } from "../src/coordinator.js";
 
 const blockHash = `0x${"11".repeat(32)}`;
 const txHash = `0x${"22".repeat(32)}`;
@@ -135,4 +137,23 @@ test("Xitcoin watcher stops on chain identity and event disagreement", async () 
     clients: [xitcoinClient(), changed], chainId: "xitcoin-testnet-pq-1", routeId: outbound.routeId,
   });
   await assert.rejects(() => disagreementWatcher.events(90, 90), /RPC disagreement/);
+});
+
+test("a source that goes back one block is waited for, never read ahead of finality nor treated as a reorganization", async () => {
+  let tip = 200, reads = 0;
+  const moving = cronosProvider({ async getBlockNumber() { return tip; }, async getLogs() { reads += 1; return []; } });
+  const watcher = new CronosFinalizedWatcher({ providers: [moving, moving], vault, routeId: route, confirmations: 64 });
+  const commits = [];
+  const store = { checkpoint: () => ({ block_height: 135 }), commitScan: (...args) => commits.push(args) };
+  // The height is read at 200, then the same source answers 199.
+  const lowered = Object.create(watcher, { latestFinalizedHeight: { value: async () => {
+    const height = await CronosFinalizedWatcher.prototype.latestFinalizedHeight.call(watcher); tip = 199; return height;
+  } } });
+  assert.deepEqual(await scanFinalizedBatch({ watcher: lowered, store, sourceChain: "cronos" }), { from: 136, to: 135, observed: 0, idle: true });
+  assert.deepEqual([reads, commits.length], [0, 0]);
+  await assert.rejects(watcher.events(136, 136), (error) => error instanceof RangeNotFinalized && error instanceof FinalityViolation);
+  // The source is back: the same range is read and the checkpoint moves.
+  tip = 200;
+  assert.deepEqual(await scanFinalizedBatch({ watcher, store, sourceChain: "cronos" }), { from: 136, to: 136, observed: 0, idle: false });
+  assert.deepEqual([reads, commits.length], [2, 1]);
 });
