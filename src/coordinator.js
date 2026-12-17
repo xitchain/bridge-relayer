@@ -1,4 +1,4 @@
-import { FinalityViolation } from "./watchers.js";
+import { FinalityViolation, RangeNotFinalized } from "./watchers.js";
 import { RetirementUnproven } from "./approval-retirement.js";
 import {
   APPROVAL_REISSUE_GRACE_SECONDS,
@@ -238,7 +238,13 @@ export async function scanFinalizedBatch({ watcher, store, sourceChain, startHei
   const finalized = height(await watcher.latestFinalizedHeight(), "finalized height");
   if (from > finalized) return { from, to: finalized, observed: 0, idle: true };
   const to = Math.min(finalized, from + batch - 1);
-  const events = await watcher.events(from, to);
+  let events;
+  try { events = await watcher.events(from, to); } catch (error) {
+    // The source went back below this range since its height was read: no
+    // event was taken and the checkpoint does not move, so this is a wait.
+    if (error instanceof RangeNotFinalized) return { from, to: from - 1, observed: 0, idle: true };
+    throw error;
+  }
   for (const record of events) {
     if (record.sourceChain !== sourceChain) throw new FinalityViolation("watcher returned the wrong source chain");
     await watcher.verifyCanonicalEvent(record);
