@@ -419,6 +419,11 @@ activation.
   operators must investigate instead of skipping the failed stage. The
   coordinator then writes `{"event":"coordinator_stopped","stage":...,"reason":...}`
   with a stable reason code (never a message, URL or payload).
+- Two passing conditions are waited for instead. A source that answers a lower
+  height than a moment before leaves the checkpoint where it is. A source that
+  times out or cannot be reached costs one cycle and writes
+  `{"event":"cycle_retried","reason":...,"failures":...}`; the eighth failure
+  in a row stops the coordinator as above.
 - `/livez` reports process liveness. `/readyz` becomes successful only after
   every worker has completed recently and successfully. Health output contains
   no payload, signature, endpoint, credential or raw error message.
